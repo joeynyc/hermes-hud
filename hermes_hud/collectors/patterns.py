@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import json
 import sqlite3
-from collections import Counter, defaultdict
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
 from ..models import HourlyActivity, PatternsState, RepeatedPrompt, TaskCluster, ToolWorkflow
+from .message_totals import ToolCalls, UserMessages, read_totals
 from .utils import default_hermes_dir, parse_timestamp, safe_get, timestamp_to_local_hour
 
 # First match wins
@@ -35,19 +35,6 @@ def _normalize_prompt(text: str) -> str:
     return text.strip().lower()[:80]
 
 
-def _top_trigrams(sequences: list[list[str]], n: int = 10) -> list[ToolWorkflow]:
-    """Find the most common 3-tool subsequences across all sessions."""
-    counts: Counter = Counter()
-    for seq in sequences:
-        for i in range(len(seq) - 2):
-            trigram = (seq[i], seq[i + 1], seq[i + 2])
-            counts[trigram] += 1
-    return [
-        ToolWorkflow(tool_sequence=list(trigram), count=count)
-        for trigram, count in counts.most_common(n)
-    ]
-
-
 def collect_patterns(hermes_dir: str | None = None) -> PatternsState:
     """Collect prompt pattern analytics from state.db."""
     if hermes_dir is None:
@@ -65,8 +52,6 @@ def collect_patterns(hermes_dir: str | None = None) -> PatternsState:
 
     prompt_counts: Counter = Counter()
     prompt_last_seen: dict[str, datetime] = {}
-    total_user_messages = 0
-    session_tools: dict[str, list[str]] = defaultdict(list)
 
     try:
         conn = sqlite3.connect(db_path)
@@ -74,16 +59,13 @@ def collect_patterns(hermes_dir: str | None = None) -> PatternsState:
         conn.row_factory = sqlite3.Row
         cur = conn.cursor()
 
-        # Task clustering + repeated prompts via window function JOIN
+        # Task clustering + repeated prompts
         cur.execute("""
             SELECT s.id, s.title, s.message_count, s.tool_call_count, s.started_at,
-                   fm.content AS first_msg
+                   (SELECT content FROM messages
+                    WHERE session_id = s.id AND role = 'user'
+                    ORDER BY timestamp LIMIT 1) AS first_msg
             FROM sessions s
-            LEFT JOIN (
-                SELECT session_id, content,
-                       ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY timestamp ASC) AS rn
-                FROM messages WHERE role = 'user'
-            ) fm ON fm.session_id = s.id AND fm.rn = 1
             ORDER BY s.started_at DESC
         """)
 
@@ -112,12 +94,6 @@ def collect_patterns(hermes_dir: str | None = None) -> PatternsState:
             except Exception:
                 continue
 
-        # Total user messages
-        cur.execute("SELECT COUNT(*) FROM messages WHERE role = 'user'")
-        row = cur.fetchone()
-        if row:
-            total_user_messages = safe_get(row, 0, 0)
-
         # Hourly activity
         cur.execute("""
             SELECT session_hour(started_at) as hour,
@@ -140,27 +116,10 @@ def collect_patterns(hermes_dir: str | None = None) -> PatternsState:
             except Exception:
                 continue
 
-        # Tool sequences (single connection, cursor iteration)
-        cur.execute("""
-            SELECT session_id, tool_calls
-            FROM messages
-            WHERE tool_calls IS NOT NULL AND tool_calls != ''
-            ORDER BY session_id, timestamp ASC
-        """)
-        for row in cur:
-            try:
-                sid = safe_get(row, "session_id", "")
-                tc_json = safe_get(row, "tool_calls", "")
-                calls = json.loads(tc_json)
-                if isinstance(calls, list):
-                    for call in calls:
-                        name = call.get("function", {}).get("name", "")
-                        if name:
-                            session_tools[sid].append(name)
-            except Exception:
-                continue
-
         conn.close()
+
+        total_user_messages, _ = read_totals(UserMessages, db_path)
+        _, runs = read_totals(ToolCalls, db_path)
     except Exception:
         return PatternsState()
 
@@ -189,7 +148,7 @@ def collect_patterns(hermes_dir: str | None = None) -> PatternsState:
         ))
 
     hourly = [hour_map.get(h, HourlyActivity(hour=h, sessions=0, messages=0)) for h in range(24)]
-    workflows = _top_trigrams(list(session_tools.values()))
+    workflows = [ToolWorkflow(tool_sequence=list(run), count=count) for run, count in runs]
 
     return PatternsState(
         clusters=clusters,

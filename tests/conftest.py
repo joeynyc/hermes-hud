@@ -85,7 +85,7 @@ def fake_hermes_home(tmp_path):
             role TEXT,
             content TEXT,
             tool_calls TEXT,
-            created_at REAL
+            timestamp REAL
         )
     """)
     # Insert fake sessions spread across 3 days
@@ -236,7 +236,7 @@ def fake_hermes_home(tmp_path):
     pconn.execute("""
         CREATE TABLE messages (
             id TEXT PRIMARY KEY, session_id TEXT, role TEXT,
-            content TEXT, tool_calls TEXT, created_at REAL
+            content TEXT, tool_calls TEXT, timestamp REAL
         )
     """)
     pconn.execute(

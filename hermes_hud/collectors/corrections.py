@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 
+from .message_totals import CORRECTION_WORDS, UserMessages, read_totals
 from .utils import default_hermes_dir, safe_get
 import re
 import sqlite3
@@ -99,22 +100,24 @@ def _extract_session_corrections(hermes_dir: str) -> list[Correction]:
         return corrections
 
     try:
+        _, matches = read_totals(UserMessages, str(db_path))
         conn = sqlite3.connect(str(db_path))
         conn.row_factory = sqlite3.Row
         cursor = conn.cursor()
 
         # Keyword search with LIKE (Python's sqlite3 has no REGEXP function)
-        for pattern_word in ["wrong", "incorrect", "verify", "actually", "not right", "not correct", "not true", "push back"]:
+        for pattern_word in CORRECTION_WORDS:
             try:
                 cursor.execute("""
                     SELECT m.content, m.timestamp, s.title, s.id
                     FROM messages m
                     JOIN sessions s ON m.session_id = s.id
                     WHERE m.role = 'user'
+                    AND m.rowid IN (SELECT value FROM json_each(?))
                     AND m.content LIKE ?
                     ORDER BY m.timestamp DESC
                     LIMIT 3
-                """, (f"%{pattern_word}%",))
+                """, (json.dumps(matches), f"%{pattern_word}%"))
 
                 for row in cursor.fetchall():
                     try:
