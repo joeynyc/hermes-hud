@@ -21,6 +21,9 @@ from hermes_hud.models import (
 
 
 INVALID_UTF8 = b"\xff\xfe\x80\x81 not utf-8 \xc3\x28"
+LONE_SURROGATE_CONFIG = (
+    'title: "\\ud83d"\nmodel:\n  default: claude\n  provider: anthropic\n'
+)
 
 
 def _make_db(path, schema_sql, rows=()):
@@ -126,6 +129,28 @@ class TestConfigAdversarial:
         (tmp_path / "config.yaml").write_text("model: 123\n")
         config = self._collect(tmp_path)
         assert config.model == "123"
+
+    def test_lone_surrogate_keeps_settings(self, tmp_path):
+        """libyaml rejects this escape; the other settings must survive."""
+        (tmp_path / "config.yaml").write_text(LONE_SURROGATE_CONFIG)
+        config = self._collect(tmp_path)
+        assert (config.model, config.provider) == ("claude", "anthropic")
+
+    def test_without_libyaml(self, tmp_path, monkeypatch):
+        """PyYAML built without libyaml has no CSafeLoader."""
+        import yaml
+        monkeypatch.setattr(yaml, "__with_libyaml__", False)
+        monkeypatch.delattr(yaml, "CSafeLoader", raising=False)
+        (tmp_path / "config.yaml").write_text("model:\n  provider: anthropic\n")
+        assert self._collect(tmp_path).provider == "anthropic"
+
+    def test_python_tags_are_not_executed(self, tmp_path):
+        marker = tmp_path / "executed"
+        (tmp_path / "config.yaml").write_text(
+            f"model: !!python/object/apply:os.mkdir ['{marker}']\n"
+        )
+        self._collect(tmp_path)
+        assert not marker.exists()
 
 
 # ---------------------------------------------------------------------------
@@ -490,6 +515,11 @@ class TestProfilesAdversarial:
         assert profile.name == "default"
         assert isinstance(profile.context_length, int)
         assert isinstance(profile.memory_max_chars, int)
+
+    def test_lone_surrogate_keeps_settings(self, tmp_path):
+        (tmp_path / "config.yaml").write_text(LONE_SURROGATE_CONFIG)
+        profile = self._collect_single(tmp_path)
+        assert (profile.model, profile.provider) == ("claude", "anthropic")
 
     def test_binary_everything(self, tmp_path):
         (tmp_path / "config.yaml").write_bytes(INVALID_UTF8)

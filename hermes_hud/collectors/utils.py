@@ -45,6 +45,22 @@ def pgrep_pattern(name: str) -> str:
     return f"[{name[0]}]{name[1:]}"
 
 
+def load_yaml(text: str):
+    """Safe-load YAML, using libyaml when PyYAML was built with it.
+
+    libyaml rejects a few inputs the pure-Python loader accepts (such as a lone
+    "\\ud83d" escape), so its errors are retried with that loader.
+    """
+    import yaml
+
+    if yaml.__with_libyaml__:
+        try:
+            return yaml.load(text, Loader=yaml.CSafeLoader)
+        except yaml.YAMLError:
+            pass
+    return yaml.safe_load(text)
+
+
 def safe_get(row, key, default=None):
     """Safely access a column from a sqlite3.Row or tuple.
 

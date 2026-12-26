@@ -497,11 +497,15 @@ def _get_recent_sessions(hermes_dir: str, limit: int = 10) -> list[RecentSession
                 s.model,
                 COUNT(m.id) as msg_count,
                 SUM(CASE WHEN m.tool_calls IS NOT NULL AND m.tool_calls != '[]' THEN 1 ELSE 0 END) as tool_count
-            FROM sessions s
+            FROM (
+                SELECT id, source, title, started_at, ended_at, model
+                FROM sessions
+                ORDER BY started_at DESC, id
+                LIMIT ?
+            ) s
             LEFT JOIN messages m ON m.session_id = s.id
             GROUP BY s.id
-            ORDER BY s.started_at DESC
-            LIMIT ?
+            ORDER BY s.started_at DESC, s.id
         """, (limit,))
 
         for row in cursor.fetchall():

@@ -32,8 +32,6 @@ def bar(current, maximum, width=20):
 def main():
     os.system('clear')
     d = collect_neofetch_data()
-    state, health, projects, cron, corrections = d.state, d.health, d.projects, d.cron, d.corrections
-    dr, days = d.dr, d.days
 
     # ── Opening sequence ──
     print()
@@ -64,6 +62,10 @@ def main():
 
     print()
     time.sleep(0.2)
+
+    d = d.result()
+    state, health, projects, cron, corrections = d.state, d.health, d.projects, d.cron, d.corrections
+    dr, days = d.dr, d.days
 
     # ── Identity block ──
     slow_print(f"  {WARM_WHITE}{BOLD}REPLICANT DESIGNATION:{RESET} {NEON_BLUE}HERMES-OPUS-4{RESET}", 0.01)

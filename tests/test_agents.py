@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import re
+import sqlite3
 import subprocess
 import threading
 
@@ -57,6 +58,45 @@ def test_process_scans_are_bounded_concurrent_and_results_stay_ordered(monkeypat
         ("second", 202, True),
         ("third", None, False),
     ]
+
+
+def _recent_sessions(tmp_path, sessions, messages=()):
+    conn = sqlite3.connect(tmp_path / "state.db")
+    conn.execute(
+        "CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, title TEXT,"
+        " started_at REAL, ended_at REAL, model TEXT)"
+    )
+    conn.execute("CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT, tool_calls TEXT)")
+    conn.executemany("INSERT INTO sessions (id, started_at) VALUES (?, ?)", sessions)
+    conn.executemany("INSERT INTO messages VALUES (?, ?, ?)", messages)
+    conn.commit()
+    conn.close()
+    return agents_module._get_recent_sessions(str(tmp_path), limit=4)
+
+
+def test_recent_sessions_break_ties_by_id_at_the_limit(tmp_path):
+    sessions = _recent_sessions(
+        tmp_path,
+        [("e", 100.0), ("c", 100.0), ("old", 50.0), ("d", 100.0), ("new", 200.0), ("b", 100.0)],
+        [("m1", "c", None), ("m2", "c", "[]"), ("m3", "c", '[{"id": 1}]'), ("m4", "e", None)],
+    )
+
+    assert [(s.session_id, s.message_count, s.tool_call_count) for s in sessions] == [
+        ("new", 0, 0),
+        ("b", 0, 0),
+        ("c", 3, 1),
+        ("d", 0, 0),
+    ]
+
+
+def test_recent_sessions_order_iso_then_numeric_then_null(tmp_path):
+    sessions = _recent_sessions(
+        tmp_path,
+        [("null", None), ("numeric", 1.8e9), ("iso-old", "2026-04-01T10:00:00"), ("iso-new", "2026-04-02T10:00:00")],
+    )
+
+    assert [s.session_id for s in sessions] == ["iso-new", "iso-old", "numeric", "null"]
+    assert sessions[-1].started_at is None
 
 
 def test_process_scan_fallback_is_preserved(monkeypatch):

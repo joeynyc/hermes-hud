@@ -1,7 +1,12 @@
 """Integration tests — end-to-end data flow through the whole system."""
 
-import pytest
+import subprocess
+import sys
+import tomllib
 from datetime import datetime
+from pathlib import Path
+
+import pytest
 
 
 class TestCollectAll:
@@ -57,12 +62,12 @@ class TestSnapshot:
         snap_dir = str(tmp_path / "snapshots")
         monkeypatch.setattr(snap_mod, "SNAPSHOT_DIR", snap_dir)
 
-        from hermes_hud.snapshot import take_snapshot, save_snapshot, load_snapshots
+        from hermes_hud.snapshot import take_snapshot, save_snapshot, load_last_two_snapshots
 
         snap = take_snapshot()
         save_snapshot(snap)
-        loaded = load_snapshots()
-        assert len(loaded) >= 1
+        loaded = load_last_two_snapshots()
+        assert len(loaded) == 1
 
     def test_diff_report_two_snapshots(self, env_override, tmp_path, monkeypatch):
         import hermes_hud.snapshot as snap_mod
@@ -70,7 +75,7 @@ class TestSnapshot:
         snap_dir = str(tmp_path / "snapshots")
         monkeypatch.setattr(snap_mod, "SNAPSHOT_DIR", snap_dir)
 
-        from hermes_hud.snapshot import take_snapshot, save_snapshot, load_snapshots, diff_report
+        from hermes_hud.snapshot import take_snapshot, save_snapshot, load_last_two_snapshots, diff_report
 
         snap1 = take_snapshot()
         save_snapshot(snap1)
@@ -78,8 +83,8 @@ class TestSnapshot:
         snap2 = take_snapshot()
         save_snapshot(snap2)
 
-        loaded = load_snapshots()
-        assert len(loaded) >= 2
+        loaded = load_last_two_snapshots()
+        assert len(loaded) == 2
         # diff_report takes two dicts (current and previous)
         report = diff_report(loaded[-1], loaded[-2])
         assert isinstance(report, (dict, str))
@@ -124,7 +129,7 @@ class TestCLIEntryPoint:
         from unittest.mock import patch
 
         with patch.object(sys, "argv", ["hermes-hud", "--help"]):
-            from hermes_hud.hud import main
+            from hermes_hud.cli import main
             main()
 
         captured = capsys.readouterr()
@@ -136,7 +141,7 @@ class TestCLIEntryPoint:
         from unittest.mock import patch
 
         with patch.object(sys, "argv", ["hermes-hud", "--text"]):
-            from hermes_hud.hud import main
+            from hermes_hud.cli import main
             main()
 
         captured = capsys.readouterr()
@@ -144,6 +149,45 @@ class TestCLIEntryPoint:
         assert "◆ Config:" in captured.out
         # the raw dataclass repr must not be dumped
         assert "HUDState(" not in captured.out
+
+    @pytest.mark.parametrize("flag", [
+        "--help", "--text", "--snapshot", "--neofetch",
+        "--ai", "--br", "--fsociety", "--anime",
+    ])
+    def test_one_shot_modes_do_not_load_textual(self, env_override, flag):
+        pyproject = Path(__file__).parent.parent / "pyproject.toml"
+        entry = tomllib.loads(pyproject.read_text())["project"]["scripts"]["hermes-hud"]
+        module, func = entry.split(":")
+        code = (
+            "import sys, time\n"
+            "time.sleep = lambda s: None\n"
+            f"from {module} import {func} as main\n"
+            "main()\n"
+            "sys.exit('textual was imported' if 'textual' in sys.modules else 0)\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", code, flag], capture_output=True, text=True, timeout=60,
+        )
+        assert result.returncode == 0, result.stderr
+        assert result.stdout
+
+    def test_no_flags_starts_tui(self, env_override, monkeypatch):
+        from hermes_hud.cli import main
+        from hermes_hud.hud import HermesHUD
+
+        started = []
+        monkeypatch.setattr(sys, "argv", ["hermes-hud"])
+        monkeypatch.setattr(HermesHUD, "run", lambda self: started.append(self))
+        main()
+        assert len(started) == 1
+
+    def test_hud_module_still_runs_as_script(self, env_override):
+        result = subprocess.run(
+            [sys.executable, "-m", "hermes_hud.hud", "--help"],
+            capture_output=True, text=True, timeout=60,
+        )
+        assert result.returncode == 0, result.stderr
+        assert "Usage: hermes-hud" in result.stdout
 
 
 class TestModels:

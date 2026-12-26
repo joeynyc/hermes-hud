@@ -16,6 +16,7 @@ from .collectors.utils import default_hermes_dir
 from .models import HUDSnapshot
 
 SNAPSHOT_DIR = os.path.join(default_hermes_dir(), ".hud")
+_TAIL_BLOCK = 64 * 1024
 
 
 def _snapshot_file() -> str:
@@ -69,22 +70,51 @@ def save_snapshot(snap: HUDSnapshot) -> str:
     return snapshot_file
 
 
-def load_snapshots() -> list[dict]:
-    """Load all historical snapshots."""
+def _parse_snapshot(line: bytes) -> dict | None:
+    """Parse one history line; None if it is blank or corrupt."""
+    try:
+        record = json.loads(line.decode("utf-8"))
+    except ValueError:
+        return None
+    return record if isinstance(record, dict) else None
+
+
+def load_last_two_snapshots() -> list[dict]:
+    """Load the newest two valid snapshots, oldest first, from the end of the file."""
     snapshot_file = _snapshot_file()
     if not os.path.exists(snapshot_file):
         return []
 
-    snapshots = []
-    with open(snapshot_file) as f:
+    snapshots: list[dict] = []
+    with open(snapshot_file, "rb") as f:
+        pos = f.seek(0, os.SEEK_END)
+        partial = b""  # start of a line whose beginning is in an earlier block
+        while pos and len(snapshots) < 2:
+            size = min(pos, _TAIL_BLOCK)
+            pos -= size
+            f.seek(pos)
+            lines = (f.read(size) + partial).split(b"\n")
+            partial = lines.pop(0) if pos else b""
+            while lines and len(snapshots) < 2:
+                record = _parse_snapshot(lines.pop())
+                if record is not None:
+                    snapshots.insert(0, record)
+    return snapshots
+
+
+def count_snapshots() -> int:
+    """Count valid snapshots, parsing only the lines that look damaged."""
+    total = 0
+    with open(_snapshot_file(), "rb") as f:
         for line in f:
             line = line.strip()
-            if line:
-                try:
-                    snapshots.append(json.loads(line))
-                except json.JSONDecodeError:
-                    continue
-    return snapshots
+            # Snapshots are flat objects. A second "{" means an interrupted
+            # write that the next snapshot was appended to.
+            if line.startswith(b"{") and line.endswith(b"}") and line.count(b"{") == 1:
+                total += 1
+            elif _parse_snapshot(line) is not None:
+                total += 1
+    return total
 
 
 def diff_report(current: dict, previous: dict) -> str:
@@ -135,10 +165,9 @@ def main():
     print()
 
     # Show diff from previous snapshot if available
-    snapshots = load_snapshots()
-    if len(snapshots) >= 2:
-        previous = snapshots[-2]
-        current = snapshots[-1]
+    snapshots = load_last_two_snapshots()
+    if len(snapshots) == 2:
+        previous, current = snapshots
         prev_time = previous.get("timestamp", "unknown")
         print(f"Changes since {prev_time}:")
         print(diff_report(current, previous))
