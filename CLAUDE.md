@@ -44,7 +44,8 @@ python -m pytest -k "memory" -v                   # Filter by name
 
 ```
 hermes_hud/
-├── hud.py              # Main Textual App + CLI entry point
+├── cli.py              # CLI entry point (imports Textual only for the TUI)
+├── hud.py              # Main Textual App
 ├── collect.py          # Orchestrates collectors into HUDState
 ├── models.py           # Dataclasses (HUDState, MemoryState, etc.)
 ├── snapshot.py         # Snapshot/diff tracker
@@ -59,7 +60,7 @@ hermes_hud/
 ## Key Patterns
 
 - **Proper package**: All imports are relative (e.g., `from .models import ...`, `from ..collectors.cron import ...`). No sys.path hacks.
-- **Entry point**: `hermes_hud.hud:main` registered in pyproject.toml `[project.scripts]`
+- **Entry point**: `hermes_hud.cli:main` registered in pyproject.toml `[project.scripts]`
 - **Environment variables**: `HERMES_HOME` (agent data dir), `HERMES_HUD_PROJECTS_DIR` (projects scan dir), `HERMES_HUD_NOBOOT` (skip animation)
 - **Centralized paths**: All path resolution goes through `collectors/utils.py` (`default_hermes_dir()`, `default_projects_dir()`)
 - 4 registered themes (`hermes-ai`, `hermes-blade-runner`, `hermes-fsociety`, `hermes-anime`) in `hud.py`
