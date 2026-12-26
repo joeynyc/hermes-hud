@@ -1,4 +1,4 @@
-"""Overview boot: data arrives from threads while the page is being rendered."""
+"""Overview boot: data arrives from a thread while the page is being rendered."""
 
 import asyncio
 import importlib
@@ -9,7 +9,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from hermes_hud.collectors import health
 from hermes_hud.hud import HermesHUD
 from hermes_hud.widgets import boot_screen
 from hermes_hud.widgets.boot_screen import OverviewNeofetch
@@ -62,6 +61,18 @@ def _shows(app, text):
     return any(text in line for _, line in _lines(app))
 
 
+def _collector_thread():
+    return next(t for t in threading.enumerate() if t.name == "overview-collect")
+
+
+def _patch_sleep(monkeypatch, sleep):
+    monkeypatch.setattr(boot_screen, "asyncio", SimpleNamespace(
+        sleep=sleep,
+        current_task=asyncio.current_task,
+        get_running_loop=asyncio.get_running_loop,
+    ))
+
+
 async def _until(pilot, condition):
     deadline = time.monotonic() + 10
     while not condition():
@@ -95,17 +106,65 @@ def test_header_shows_and_keys_work_while_data_is_loading(no_boot, gate):
     asyncio.run(run())
 
 
-def test_quit_does_not_wait_for_data(no_boot, gate):
+def test_quit_does_not_wait_for_data(no_boot, gate, monkeypatch):
+    thread_errors = []
+    monkeypatch.setattr(threading, "excepthook", thread_errors.append)
+
     async def run():
         app = HermesHUD()
         async with app.run_test(size=(120, 40)) as pilot:
             await _until(pilot, lambda: _shows(app, "I think, therefore I process."))
             await pilot.press("q")
         assert not app.is_running
-        assert not gate.passed.is_set(), "quit waited for the collector"
-        gate.set()  # asyncio.run() joins the collector threads
 
     asyncio.run(run())
+    assert not gate.passed.is_set(), "quit waited for the collector"
+    thread = _collector_thread()
+    assert thread.daemon, "the process would wait for the collector"
+
+    # The collector finishes after the app's event loop is gone
+    gate.set()
+    thread.join(10)
+    assert thread_errors == []
+
+
+def test_quit_between_two_lines(env_override, monkeypatch):
+    monkeypatch.delenv("HERMES_HUD_NOBOOT", raising=False)
+
+    async def run():
+        app = HermesHUD()
+        pauses = []
+
+        async def sleep(delay):
+            pauses.append(delay)
+            if len(pauses) == 5:
+                app.exit()
+
+        _patch_sleep(monkeypatch, sleep)
+        async with app.run_test(size=(120, 40)) as pilot:
+            await _until(pilot, lambda: not app.is_running)
+
+    asyncio.run(run())
+
+
+def test_removed_overview_stops_collecting(no_boot, gate, monkeypatch):
+    started = []
+    for name in COLLECTORS:
+        _wrap_collector(monkeypatch, name, lambda collect, name=name: (
+            lambda: (started.append(name), collect())[1]
+        ))
+
+    async def run():
+        app = HermesHUD()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await _until(pilot, lambda: "sessions" in started)
+            thread = _collector_thread()
+            await app.query_one(OverviewNeofetch).remove()
+            gate.set()
+            await _until(pilot, lambda: not thread.is_alive())
+
+    asyncio.run(run())
+    assert sorted(started) == ["config", "health", "sessions"]
 
 
 def test_refresh_while_data_is_loading_leaves_one_complete_overview(no_boot, gate):
@@ -143,34 +202,6 @@ def test_health_check_does_not_overlap_with_the_dashboard(no_boot, monkeypatch):
     assert threads == [threading.main_thread()]
 
 
-def test_lines_do_not_depend_on_the_order_data_arrives(no_boot, monkeypatch):
-    # Real processes may come and go between the two renders
-    monkeypatch.setattr(health, "_check_process", lambda name, _: health.ServiceStatus(name))
-    expected = asyncio.run(_final_lines())
-
-    # Data for the bottom of the page arrives first, data for the top last.
-    done = {name: threading.Event() for name in COLLECTORS}
-    arrived = []
-
-    def after(name, previous):
-        def make(collect):
-            def wrapper():
-                assert previous is None or done[previous].wait(10)
-                result = collect()
-                arrived.append(name)
-                done[name].set()
-                return result
-            return wrapper
-        return make
-
-    _wrap_collector(monkeypatch, "cron", after("cron", None))
-    _wrap_collector(monkeypatch, "corrections", after("corrections", "cron"))
-    _wrap_collector(monkeypatch, "sessions", after("sessions", "corrections"))
-
-    assert asyncio.run(_final_lines()) == expected
-    assert arrived == ["cron", "corrections", "sessions"]
-
-
 @pytest.mark.parametrize("broken", [["sessions"], COLLECTORS])
 def test_failing_collectors_leave_the_rest_of_the_page(no_boot, monkeypatch, broken):
     def boom(_collect):
@@ -198,11 +229,7 @@ def test_only_lines_that_fit_the_current_terminal_are_animated(env_override, mon
         if len(pauses) == 5:
             await resized.wait()
 
-    monkeypatch.setattr(boot_screen, "asyncio", SimpleNamespace(
-        sleep=sleep,
-        create_task=asyncio.create_task,
-        get_running_loop=asyncio.get_running_loop,
-    ))
+    _patch_sleep(monkeypatch, sleep)
 
     async def run():
         app = HermesHUD()

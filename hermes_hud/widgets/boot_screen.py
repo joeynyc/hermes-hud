@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import threading
 
 from textual.app import ComposeResult
 from textual.containers import Vertical
@@ -168,11 +169,19 @@ class OverviewNeofetch(Widget):
             self.run_worker(self._instant_render())
 
     async def _add(self, text: str, delay: float = 0.04, css_class: str = "neo-line"):
-        """Queue a line; on the first screen, mount it at once and pause for delay."""
+        """Add a line with optional animation delay."""
         self._pending.append(Static(text, classes=css_class))
         self._line_count += 1
-        # The view stays at the top during boot, and every line is one row high,
-        # so a line past the terminal height is off-screen: don't animate it.
+        # Scroll the parent VerticalScroll to follow new content
+        try:
+            scroll = self.ancestors_with_type(
+                __import__("textual.containers", fromlist=["VerticalScroll"]).VerticalScroll
+            ).__next__()
+            scroll.scroll_end(animate=False)
+        except (StopIteration, Exception):
+            pass
+        # Every line is one row high and the view stays at the top, so a line
+        # past the terminal height is off-screen: don't animate it.
         if delay > 0 and self._line_count <= self.app.size.height:
             self._flush()
             await asyncio.sleep(delay)
@@ -187,7 +196,7 @@ class OverviewNeofetch(Widget):
         await self._add("", delay, "neo-spacer")
 
     def _collect_data(self) -> dict[str, asyncio.Future]:
-        """Start every collector in the background; return its future by name.
+        """Start collecting in the background; return a future per section.
 
         Each collector is guarded individually — one corrupt data source
         renders as an empty section instead of crashing the boot screen.
@@ -208,28 +217,45 @@ class OverviewNeofetch(Widget):
             except Exception:
                 return default
 
-        def start(fn, default):
-            return asyncio.get_running_loop().run_in_executor(None, safe, fn, default)
-
-        async def on_event_loop(fn, default):
-            return safe(fn, default)
-
         # In the order the page needs them
-        return {
-            "config": start(collect_config, ConfigState()),
-            "sessions": start(collect_sessions, SessionsState()),
-            # Not in a thread: pgrep -f also matches another pgrep running at the
-            # same time, so this must not overlap with the dashboard's checks.
-            "health": asyncio.create_task(on_event_loop(collect_health, HealthState())),
-            "skills": start(collect_skills, SkillsState()),
-            "memory": start(collect_memory, (MemoryState(), MemoryState())),
-            "corrections": start(collect_corrections, CorrectionsState()),
-            "projects": start(collect_projects, ProjectsState()),
-            "cron": start(collect_cron, CronState()),
+        collectors = {
+            "config": (collect_config, ConfigState()),
+            "sessions": (collect_sessions, SessionsState()),
+            "skills": (collect_skills, SkillsState()),
+            "memory": (collect_memory, (MemoryState(), MemoryState())),
+            "corrections": (collect_corrections, CorrectionsState()),
+            "projects": (collect_projects, ProjectsState()),
+            "cron": (collect_cron, CronState()),
         }
+        loop = asyncio.get_running_loop()
+        render_task = asyncio.current_task()
+        data = {name: loop.create_future() for name in collectors}
+
+        def deliver(name, result):
+            if not data[name].done():  # cancelled along with the render task
+                data[name].set_result(result)
+
+        def collect():
+            for name, (fn, default) in collectors.items():
+                if render_task.done():  # the overview is gone
+                    return
+                result = safe(fn, default)
+                try:
+                    loop.call_soon_threadsafe(deliver, name, result)
+                except RuntimeError:  # the app has quit and closed its loop
+                    return
+
+        # Not in the thread: pgrep -f also matches another pgrep running at the
+        # same time, so this must not overlap with the dashboard's checks.
+        data["health"] = loop.create_future()
+        data["health"].set_result(safe(collect_health, HealthState()))
+
+        # Collectors only read, so quitting doesn't have to wait for them: daemon.
+        threading.Thread(target=collect, name="overview-collect", daemon=True).start()
+        return data
 
     async def _instant_render(self):
-        """Render without animation (for refresh)."""
+        """Render everything instantly (for refresh)."""
         self._animate = False
         await self._render_neofetch(self._collect_data(), delay=0)
 
@@ -468,5 +494,7 @@ class OverviewNeofetch(Widget):
         await add(f"  [{B3}]  ☤ hermes — artificial intelligence, genuine memory[/{B3}]", d(0.04))
         await add(f"  {_synapse_line_rich()}", d(0.02))
         await spacer(0)
-
         self._flush()
+
+        # Force layout recalc so scroll_end reaches the true bottom
+        self._container.refresh(layout=True)
