@@ -52,8 +52,6 @@ def raw_bar(pct, width=22):
 def main():
     os.system('clear')
     d = collect_neofetch_data()
-    state, health, projects, cron, corrections = d.state, d.health, d.projects, d.cron, d.corrections
-    dr, days = d.dr, d.days
 
     print()
 
@@ -91,6 +89,9 @@ def main():
     # ── System dump ──
     type_print(f"  {DULL_GREEN}[*] dumping system state...{RESET}", 0.005)
     print()
+    d = d.result()
+    state, health, projects, cron, corrections = d.state, d.health, d.projects, d.cron, d.corrections
+    dr, days = d.dr, d.days
     scan_print(f"  {LIGHT_GREY}target     {WHITE}{BOLD}hermes-opus-4{RESET}")
     scan_print(f"  {GREY}provider   {LIGHT_GREY}{state.config.provider}{RESET}")
     scan_print(f"  {GREY}model      {LIGHT_GREY}{state.config.model}{RESET}")
