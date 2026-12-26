@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import concurrent.futures
+import re
+import subprocess
 import threading
+
+import pytest
 
 from hermes_hud.collectors import agents as agents_module
 from hermes_hud.collectors.agents import AgentProcess
+from hermes_hud.collectors.health import _check_process
 
 
 def test_process_scans_are_bounded_concurrent_and_results_stay_ordered(monkeypatch):
@@ -67,3 +72,23 @@ def test_process_scan_fallback_is_preserved(monkeypatch):
     assert result[0].binary == "missing-bin"
     assert result[0].running is False
     assert result[0].pid is None
+
+
+@pytest.mark.parametrize("service_running", [False, True])
+def test_concurrent_pgrep_is_not_mistaken_for_the_service(monkeypatch, service_running):
+    def fake_run(args, **kwargs):
+        if args[0] != "pgrep":
+            return subprocess.CompletedProcess(args, 1, stdout="", stderr="")
+        # The process table also holds the same pgrep, started by another check
+        processes = {101: " ".join(args)}
+        if service_running:
+            processes[202] = "/usr/bin/llama-server --port 8080"
+        pids = [str(pid) for pid, command in processes.items() if re.search(args[-1], command)]
+        return subprocess.CompletedProcess(args, 0 if pids else 1, stdout="\n".join(pids), stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    expected = [202] if service_running else [None]
+    assert [_check_process("llama-server", "llama-server").pid] == expected
+    for scan in (agents_module._get_process_info_linux, agents_module._get_process_info_macos):
+        assert [agent.pid for agent in scan("llama-server", "llama-server")] == expected

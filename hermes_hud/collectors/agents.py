@@ -13,7 +13,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-from .utils import parse_timestamp, default_hermes_dir, safe_get
+from .utils import parse_timestamp, default_hermes_dir, pgrep_pattern, safe_get
 
 
 @dataclass
@@ -138,7 +138,7 @@ def _get_process_info_linux(name: str, binary: str) -> list[AgentProcess]:
     agents = []
     try:
         result = subprocess.run(
-            ["pgrep", "-f", binary],
+            ["pgrep", "-f", pgrep_pattern(binary)],
             capture_output=True, text=True, timeout=5,
         )
         if result.returncode != 0 or not result.stdout.strip():
@@ -232,7 +232,7 @@ def _get_process_info_macos(name: str, binary: str) -> list[AgentProcess]:
     agents = []
     try:
         result = subprocess.run(
-            ["pgrep", "-f", binary],
+            ["pgrep", "-f", pgrep_pattern(binary)],
             capture_output=True, text=True, timeout=5,
         )
         if result.returncode != 0 or not result.stdout.strip():
