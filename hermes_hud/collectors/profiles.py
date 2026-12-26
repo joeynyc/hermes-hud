@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import sqlite3
 import subprocess
+import threading
 import yaml
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
 from urllib.parse import urlparse
-from urllib.request import urlopen
+from urllib.request import OpenerDirector, build_opener
 from urllib.error import URLError
 
 from .memory import MEMORY_MAX_CHARS, USER_MAX_CHARS
@@ -19,6 +22,8 @@ from .utils import default_hermes_dir, safe_get
 from ..models import ProfileInfo, ProfilesState
 
 _ALIAS_BIN_DIRS = [os.path.expanduser("~/.local/bin"), "/usr/local/bin"]
+_SERVER_CHECK_SECONDS = 2
+_opener_lock = threading.Lock()
 
 
 def _parse_yaml_safe(text: str) -> dict:
@@ -189,23 +194,57 @@ def _check_gateway_status(profile_name: str) -> str:
         return "unknown"
 
 
+@functools.cache
+def _url_opener() -> OpenerDirector:
+    """Opener shared by all server checks; building one loads the CA certificates."""
+    return build_opener()
+
+
 def _check_server_status(base_url: str) -> str:
     """Check if a local llama-server is responding."""
     if not base_url or "localhost" not in base_url:
         return "n/a"
-    try:
-        parsed = urlparse(base_url)
-        health_url = f"{parsed.scheme}://{parsed.netloc}/health"
-        resp = urlopen(health_url, timeout=2)
-        return "running" if resp.status == 200 else "stopped"
-    except Exception:
-        # URLError/OSError/ValueError, plus http.client oddities like
-        # InvalidURL for a malformed port — a health probe must never raise
-        return "stopped"
+    status = "stopped"
+
+    def probe():
+        nonlocal status
+        try:
+            parsed = urlparse(base_url)
+            health_url = f"{parsed.scheme}://{parsed.netloc}/health"
+            # urlopen() would build one opener per thread on first use
+            with _opener_lock:
+                opener = _url_opener()
+            resp = opener.open(health_url, timeout=_SERVER_CHECK_SECONDS)
+            if resp.status == 200:
+                status = "running"
+        except Exception:
+            # URLError/OSError/ValueError, plus http.client oddities like
+            # InvalidURL for a malformed port — a health probe must never raise
+            pass
+
+    # The socket timeout restarts on every received byte, so join() sets the
+    # total limit; a daemon thread left behind cannot delay quitting.
+    thread = threading.Thread(target=probe, daemon=True)
+    thread.start()
+    thread.join(_SERVER_CHECK_SECONDS)
+    return status
+
+
+def _check_services(profiles: list[ProfileInfo]) -> None:
+    """Fill in gateway and server status, checking all profiles at the same time."""
+    # One request per distinct URL: profiles often share a server, and a burst
+    # of requests could push a slow one past the time limit.
+    urls = {repr(p.base_url): p.base_url for p in profiles}
+    with ThreadPoolExecutor(max_workers=32) as pool:
+        gateways = pool.map(_check_gateway_status, [p.name for p in profiles])
+        servers = dict(zip(urls, pool.map(_check_server_status, urls.values())))
+        for profile, gateway in zip(profiles, gateways):
+            profile.gateway_status = gateway
+            profile.server_status = servers[repr(profile.base_url)]
 
 
 def _collect_single_profile(profile_dir: Path, name: str, is_default: bool = False) -> ProfileInfo:
-    """Collect all data for a single profile."""
+    """Collect a single profile's files; _check_services adds the live status."""
     config = _read_config(profile_dir)
 
     # Extract model config (nested under 'model' key); a bare scalar or
@@ -261,8 +300,6 @@ def _collect_single_profile(profile_dir: Path, name: str, is_default: bool = Fal
     skill_count = _count_skills(profile_dir)
     cron_count = _count_cron_jobs(profile_dir)
     api_keys = _read_api_keys(profile_dir)
-    gateway = _check_gateway_status(name)
-    server = _check_server_status(base_url)
     try:
         port = urlparse(base_url).port if base_url else None
     except Exception:
@@ -299,8 +336,6 @@ def _collect_single_profile(profile_dir: Path, name: str, is_default: bool = Fal
         skill_count=skill_count,
         cron_job_count=cron_count,
         api_keys=api_keys,
-        gateway_status=gateway,
-        server_status=server,
         has_alias=has_alias,
         compression_enabled=comp_enabled,
         compression_model=comp_model,
@@ -327,4 +362,5 @@ def collect_profiles(hermes_dir: str | None = None) -> ProfilesState:
                 profile = _collect_single_profile(entry, entry.name)
                 profiles.append(profile)
 
+    _check_services(profiles)
     return ProfilesState(profiles=profiles)

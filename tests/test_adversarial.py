@@ -468,9 +468,9 @@ class TestProjectsAdversarial:
 # ---------------------------------------------------------------------------
 
 class TestProfilesAdversarial:
-    def _collect_single(self, profile_dir, name="default"):
-        from hermes_hud.collectors.profiles import _collect_single_profile
-        return _collect_single_profile(profile_dir, name)
+    def _collect_single(self, profile_dir):
+        from hermes_hud.collectors.profiles import collect_profiles
+        return collect_profiles(str(profile_dir)).profiles[0]
 
     @pytest.mark.parametrize("content", [
         "model: 123\n",
@@ -483,6 +483,7 @@ class TestProfilesAdversarial:
         "display: just-a-string\n",
         "memory:\n  memory_char_limit: lots\n",
         "model:\n  context_length: 32k\n",
+        "model:\n  base_url: [localhost]\n",
     ])
     def test_degenerate_config(self, tmp_path, content):
         (tmp_path / "config.yaml").write_text(content)
@@ -523,6 +524,7 @@ class TestProfilesAdversarial:
         )
         profile = self._collect_single(tmp_path)
         assert profile.port is None
+        assert profile.server_status == "stopped"
 
 
 # ---------------------------------------------------------------------------
