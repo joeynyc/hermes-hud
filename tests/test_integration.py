@@ -1,7 +1,12 @@
 """Integration tests — end-to-end data flow through the whole system."""
 
-import pytest
+import subprocess
+import sys
+import tomllib
 from datetime import datetime
+from pathlib import Path
+
+import pytest
 
 
 class TestCollectAll:
@@ -124,7 +129,7 @@ class TestCLIEntryPoint:
         from unittest.mock import patch
 
         with patch.object(sys, "argv", ["hermes-hud", "--help"]):
-            from hermes_hud.hud import main
+            from hermes_hud.cli import main
             main()
 
         captured = capsys.readouterr()
@@ -136,7 +141,7 @@ class TestCLIEntryPoint:
         from unittest.mock import patch
 
         with patch.object(sys, "argv", ["hermes-hud", "--text"]):
-            from hermes_hud.hud import main
+            from hermes_hud.cli import main
             main()
 
         captured = capsys.readouterr()
@@ -144,6 +149,45 @@ class TestCLIEntryPoint:
         assert "◆ Config:" in captured.out
         # the raw dataclass repr must not be dumped
         assert "HUDState(" not in captured.out
+
+    @pytest.mark.parametrize("flag", [
+        "--help", "--text", "--snapshot", "--neofetch",
+        "--ai", "--br", "--fsociety", "--anime",
+    ])
+    def test_one_shot_modes_do_not_load_textual(self, env_override, flag):
+        pyproject = Path(__file__).parent.parent / "pyproject.toml"
+        entry = tomllib.loads(pyproject.read_text())["project"]["scripts"]["hermes-hud"]
+        module, func = entry.split(":")
+        code = (
+            "import sys, time\n"
+            "time.sleep = lambda s: None\n"
+            f"from {module} import {func} as main\n"
+            "main()\n"
+            "sys.exit('textual was imported' if 'textual' in sys.modules else 0)\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", code, flag], capture_output=True, text=True, timeout=60,
+        )
+        assert result.returncode == 0, result.stderr
+        assert result.stdout
+
+    def test_no_flags_starts_tui(self, env_override, monkeypatch):
+        from hermes_hud.cli import main
+        from hermes_hud.hud import HermesHUD
+
+        started = []
+        monkeypatch.setattr(sys, "argv", ["hermes-hud"])
+        monkeypatch.setattr(HermesHUD, "run", lambda self: started.append(self))
+        main()
+        assert len(started) == 1
+
+    def test_hud_module_still_runs_as_script(self, env_override):
+        result = subprocess.run(
+            [sys.executable, "-m", "hermes_hud.hud", "--help"],
+            capture_output=True, text=True, timeout=60,
+        )
+        assert result.returncode == 0, result.stderr
+        assert "Usage: hermes-hud" in result.stdout
 
 
 class TestModels:

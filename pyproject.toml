@@ -38,7 +38,7 @@ Repository = "https://github.com/joeynyc/hermes-hud"
 Issues = "https://github.com/joeynyc/hermes-hud/issues"
 
 [project.scripts]
-hermes-hud = "hermes_hud.hud:main"
+hermes-hud = "hermes_hud.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["hermes_hud*"]

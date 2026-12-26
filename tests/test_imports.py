@@ -6,6 +6,7 @@ import pytest
 
 MODULES = [
     "hermes_hud",
+    "hermes_hud.cli",
     "hermes_hud.hud",
     "hermes_hud.collect",
     "hermes_hud.models",
