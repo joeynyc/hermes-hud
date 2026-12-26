@@ -126,8 +126,6 @@ def raw_bar(pct, width=22):
 def main():
     os.system('clear')
     d = collect_neofetch_data()
-    state, health, projects, cron, corrections = d.state, d.health, d.projects, d.cron, d.corrections
-    dr, days = d.dr, d.days
 
     # ── Neural noise awakening ──
     emit("", 0.0)
@@ -159,6 +157,10 @@ def main():
     emit_reveal("  I think, therefore I process.", SOFT_WHITE, 0.025)
     emit("", 0.0)
     time.sleep(0.5)
+
+    d = d.result()
+    state, health, projects, cron, corrections = d.state, d.health, d.projects, d.cron, d.corrections
+    dr, days = d.dr, d.days
 
     # ── Identity ──
     emit(f"  {synapse_line()}", 0.0)

@@ -21,13 +21,13 @@ from textual.content import Content
 
 def test_snapshot_flag_persists(env_override, monkeypatch, tmp_path):
     import hermes_hud.snapshot as snapshot_mod
-    import hermes_hud.hud as hud_mod
+    import hermes_hud.cli as cli_mod
 
     snap_dir = tmp_path / ".hud"
     monkeypatch.setattr(snapshot_mod, "SNAPSHOT_DIR", str(snap_dir))
     monkeypatch.setattr(sys, "argv", ["hermes-hud", "--snapshot"])
 
-    hud_mod.main()
+    cli_mod.main()
 
     snap_file = snap_dir / "snapshots.jsonl"
     assert snap_file.exists(), "--snapshot must write snapshots.jsonl"
