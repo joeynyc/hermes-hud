@@ -57,12 +57,12 @@ class TestSnapshot:
         snap_dir = str(tmp_path / "snapshots")
         monkeypatch.setattr(snap_mod, "SNAPSHOT_DIR", snap_dir)
 
-        from hermes_hud.snapshot import take_snapshot, save_snapshot, load_snapshots
+        from hermes_hud.snapshot import take_snapshot, save_snapshot, load_last_two_snapshots
 
         snap = take_snapshot()
         save_snapshot(snap)
-        loaded = load_snapshots()
-        assert len(loaded) >= 1
+        loaded = load_last_two_snapshots()
+        assert len(loaded) == 1
 
     def test_diff_report_two_snapshots(self, env_override, tmp_path, monkeypatch):
         import hermes_hud.snapshot as snap_mod
@@ -70,7 +70,7 @@ class TestSnapshot:
         snap_dir = str(tmp_path / "snapshots")
         monkeypatch.setattr(snap_mod, "SNAPSHOT_DIR", snap_dir)
 
-        from hermes_hud.snapshot import take_snapshot, save_snapshot, load_snapshots, diff_report
+        from hermes_hud.snapshot import take_snapshot, save_snapshot, load_last_two_snapshots, diff_report
 
         snap1 = take_snapshot()
         save_snapshot(snap1)
@@ -78,8 +78,8 @@ class TestSnapshot:
         snap2 = take_snapshot()
         save_snapshot(snap2)
 
-        loaded = load_snapshots()
-        assert len(loaded) >= 2
+        loaded = load_last_two_snapshots()
+        assert len(loaded) == 2
         # diff_report takes two dicts (current and previous)
         report = diff_report(loaded[-1], loaded[-2])
         assert isinstance(report, (dict, str))

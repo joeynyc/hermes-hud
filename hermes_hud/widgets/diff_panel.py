@@ -5,7 +5,7 @@ from __future__ import annotations
 from textual.app import ComposeResult
 from textual.widgets import Static
 
-from ..snapshot import load_snapshots, diff_report
+from ..snapshot import count_snapshots, load_last_two_snapshots
 
 
 class DiffPanel(Static):
@@ -23,7 +23,7 @@ class DiffPanel(Static):
         yield Static("[bold]◐ GROWTH DELTA[/bold]")
         yield Static("")
 
-        snapshots = load_snapshots()
+        snapshots = load_last_two_snapshots()
 
         if len(snapshots) < 2:
             yield Static("  [dim]Only one snapshot available. Run snapshot.py daily to track changes.[/dim]")
@@ -33,14 +33,13 @@ class DiffPanel(Static):
                 yield Static(f"  [dim]First snapshot: {s.get('timestamp', 'unknown')}[/dim]")
             return
 
-        current = snapshots[-1]
-        previous = snapshots[-2]
+        previous, current = snapshots
 
         yield Static(
             f"  Comparing: [dim]{previous.get('timestamp', '?')}[/dim] → "
             f"[bold]{current.get('timestamp', '?')}[/bold]"
         )
-        yield Static(f"  [dim]({len(snapshots)} snapshots total)[/dim]")
+        yield Static(f"  [dim]({count_snapshots()} snapshots total)[/dim]")
         yield Static("")
 
         # Render diff
