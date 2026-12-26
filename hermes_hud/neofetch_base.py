@@ -4,6 +4,8 @@ import sys
 import time
 import random
 import re
+import threading
+from concurrent.futures import Future
 from dataclasses import dataclass, field
 
 from .collect import collect_all
@@ -49,8 +51,7 @@ class NeofetchData:
     dr: tuple = (None, None)
 
 
-def collect_neofetch_data() -> NeofetchData:
-    """Collect all data needed by neofetch variants."""
+def _collect() -> NeofetchData:
     state = collect_all()
     health = collect_health()
     projects = collect_projects()
@@ -60,6 +61,21 @@ def collect_neofetch_data() -> NeofetchData:
     days = (dr[1] - dr[0]).days + 1 if dr[0] else 0
     return NeofetchData(state=state, health=health, projects=projects,
                         cron=cron, corrections=corrections, days=days, dr=dr)
+
+
+def collect_neofetch_data() -> Future[NeofetchData]:
+    """Collect all data needed by neofetch variants while the intro plays."""
+    future = Future()
+
+    def run():
+        try:
+            future.set_result(_collect())
+        except BaseException as exc:
+            future.set_exception(exc)
+
+    # Daemon thread, not an executor: Ctrl-C must not wait for all collectors
+    threading.Thread(target=run, daemon=True).start()
+    return future
 
 
 # ── Shared helper functions ──

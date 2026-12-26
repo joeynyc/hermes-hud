@@ -6,12 +6,7 @@ import os
 from pathlib import Path
 
 from ..models import ConfigState
-from .utils import default_hermes_dir, read_text_safe
-
-try:
-    import yaml
-except ImportError:
-    yaml = None
+from .utils import default_hermes_dir, load_yaml, read_text_safe
 
 
 def _parse_yaml_simple(text: str) -> dict:
@@ -38,12 +33,9 @@ def collect_config(hermes_dir: str | None = None) -> ConfigState:
     if not content:
         return ConfigState()
 
-    if yaml:
-        try:
-            data = yaml.safe_load(content)
-        except Exception:
-            data = _parse_yaml_simple(content)
-    else:
+    try:
+        data = load_yaml(content)
+    except Exception:  # malformed YAML, or PyYAML not installed
         data = _parse_yaml_simple(content)
 
     if not isinstance(data, dict):

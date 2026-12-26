@@ -8,7 +8,6 @@ import os
 import sqlite3
 import subprocess
 import threading
-import yaml
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
@@ -18,7 +17,7 @@ from urllib.request import OpenerDirector, build_opener
 from urllib.error import URLError
 
 from .memory import MEMORY_MAX_CHARS, USER_MAX_CHARS
-from .utils import default_hermes_dir, safe_get
+from .utils import default_hermes_dir, load_yaml, safe_get
 from ..models import ProfileInfo, ProfilesState
 
 _ALIAS_BIN_DIRS = [os.path.expanduser("~/.local/bin"), "/usr/local/bin"]
@@ -27,8 +26,8 @@ _opener_lock = threading.Lock()
 
 
 def _parse_yaml_safe(text: str) -> dict:
-    """Parse config.yaml using pyyaml.safe_load."""
-    result = yaml.safe_load(text)
+    """Parse config.yaml, treating a non-mapping document as empty."""
+    result = load_yaml(text)
     if isinstance(result, dict):
         return result
     return {}

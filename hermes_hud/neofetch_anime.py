@@ -35,6 +35,17 @@ def kaomoji_bar(pct, width=20):
 def main():
     os.system('clear')
     d = collect_neofetch_data()
+
+    print()
+    print()
+
+    # Title
+    title_text = "☆ﾟ.*･｡ﾟ  H E R M E S  x  M E W T W O  ﾟ｡･*.ﾟ☆"
+    scan_print(f"  {PURPLE}{BOLD}{title_text}{RESET}", 0.0)
+    print()
+    time.sleep(0.2)
+
+    d = d.result()
     state, health, projects, cron, corrections = d.state, d.health, d.projects, d.cron, d.corrections
     dr, days = d.dr, d.days
 
@@ -95,15 +106,6 @@ def main():
 
     while len(info) < len(girl):
         info.append("")
-
-    print()
-    print()
-
-    # Title
-    title_text = "☆ﾟ.*･｡ﾟ  H E R M E S  x  M E W T W O  ﾟ｡･*.ﾟ☆"
-    scan_print(f"  {PURPLE}{BOLD}{title_text}{RESET}", 0.0)
-    print()
-    time.sleep(0.2)
 
     # Art + info side by side
     for g_line, i_line in zip(girl, info):
