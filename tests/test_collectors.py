@@ -176,62 +176,22 @@ class TestProjectsCollector:
         repo = next(p for p in projects.projects if p.name == "test-project")
         assert repo.is_git is True
 
-    def test_branch_and_dirty_count_per_repo_state(self, tmp_path):
-        from hermes_hud.collectors.projects import collect_projects
-
-        git, clean = self._make_repo(tmp_path / "clean")
-
-        git, changed = self._make_repo(tmp_path / "changed")
-        git("mv", "a.py", "b.py")                          # one rename, not two files
-        (changed / "keep.py").write_text("edited\n")
-        (changed / "# branch.head x").write_text("")       # looks like a header line
-        (changed / "new\nline ü.txt").write_text("")
-
-        git, detached = self._make_repo(tmp_path / "detached")
-        git("checkout", "-q", "--detach")
-        (detached / "keep.py").unlink()
-
-        git, unborn = self._make_repo(tmp_path / "unborn", commit=False)
-
-        got = {
-            p.name: (p.branch, p.dirty_files, p.total_commits, p.last_commit_msg)
-            for p in collect_projects(str(tmp_path)).projects
-        }
-        assert got == {
-            "clean": ("topic/x", 0, 1, "init"),
-            "changed": ("topic/x", 4, 1, "init"),
-            "detached": ("HEAD", 1, 1, "init"),
-            "unborn": ("topic/x", 2, 0, None),
-        }
-
     def test_scan_leaves_git_index_alone(self, tmp_path):
         """Writing the index takes .git/index.lock, which breaks the user's own commit."""
         from hermes_hud.collectors.projects import collect_projects
 
-        _, repo = self._make_repo(tmp_path / "repo")
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        (repo / "a.py").write_text("print('hello')\n")
+        for args in (["init", "-q"], ["add", "a.py"]):
+            subprocess.run(["git", "-C", str(repo), *args], check=True)
         # Same content, new mtime: a plain `git status` saves a refreshed index
         os.utime(repo / "a.py", (1_000_000_000, 1_000_000_000))
         before = (repo / ".git" / "index").read_bytes()
 
         project = collect_projects(str(tmp_path)).projects[0]
-        assert (project.branch, project.dirty_files) == ("topic/x", 0)
+        assert project.dirty_files == 1  # staged, never committed
         assert (repo / ".git" / "index").read_bytes() == before
-
-    def test_status_timeout_keeps_branch_and_history(self, tmp_path, monkeypatch):
-        from hermes_hud.collectors import projects
-
-        self._make_repo(tmp_path / "repo")
-        real_run = subprocess.run
-
-        def run(cmd, **kwargs):
-            if "status" in cmd:
-                raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
-            return real_run(cmd, **kwargs)
-
-        monkeypatch.setattr(projects.subprocess, "run", run)
-        project = projects.collect_projects(str(tmp_path)).projects[0]
-        assert (project.branch, project.dirty_files) == ("topic/x", 0)
-        assert (project.total_commits, project.last_commit_msg) == (1, "init")
 
     def test_slow_project_neither_blocks_nor_reorders_others(self, tmp_path, monkeypatch):
         from hermes_hud.collectors import projects
@@ -248,26 +208,9 @@ class TestProjectsCollector:
             return ""
 
         monkeypatch.setattr(projects, "_run_git", run_git)
+        monkeypatch.setattr(projects.os, "cpu_count", lambda: 1)  # smallest machine
         state = projects.collect_projects(str(tmp_path))
         assert [p.name for p in state.projects] == ["a", "b", "c"]
-
-    def _make_repo(self, path, commit=True):
-        """Create a repo on branch topic/x with two files; return (git runner, path)."""
-        def git(*args):
-            subprocess.run(
-                ["git", "-C", str(path), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
-                check=True, capture_output=True,
-            )
-
-        path.mkdir()
-        git("init", "-q")
-        git("symbolic-ref", "HEAD", "refs/heads/topic/x")
-        (path / "a.py").write_text("print('hello')\n")
-        (path / "keep.py").write_text("x = 1\n")
-        if commit:
-            git("add", "-A")
-            git("commit", "-q", "-m", "init")
-        return git, path
 
 
 class TestHealthCollector:

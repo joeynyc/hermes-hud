@@ -115,8 +115,7 @@ def _run_git(repo_path: str, args: list[str]) -> str:
             ["git", "-C", repo_path] + args,
             capture_output=True, text=True, timeout=5,
             # Otherwise status takes .git/index.lock to save its refreshed index,
-            # making a commit the user runs at that moment fail. Unlike the
-            # --no-optional-locks flag, git older than 2.15 just ignores this.
+            # making a commit the user runs at that moment fail
             env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
         )
         return result.stdout.strip()
@@ -154,53 +153,16 @@ def _detect_languages(path: Path) -> list[str]:
     return sorted(langs)[:5]  # Cap at 5
 
 
-# Waiting for git releases the GIL, so projects are scanned concurrently
-_MAX_WORKERS = 8
-
-
-def _collect_git(proj: ProjectInfo) -> None:
-    """Fill in the git fields of a project."""
-    # One status call reports both the branch and the dirty files
-    status = _run_git(proj.path, ["status", "--porcelain=v2", "--branch"])
-    for line in status.split("\n"):
-        if line.startswith("# branch.head "):
-            proj.branch = line.removeprefix("# branch.head ")
-        elif line and not line.startswith("# "):
-            proj.dirty_files += 1
-    if proj.branch == "(detached)":
-        proj.branch = "HEAD"
-    elif not proj.branch:
-        # status failed or timed out; the branch may still be readable
-        proj.branch = _run_git(proj.path, ["branch", "--show-current"]) or "HEAD"
-
-    # Last commit
-    log_output = _run_git(proj.path, ["log", "-1", "--format=%ar|%s|%ct"])
-    if log_output and "|" in log_output:
-        parts = log_output.split("|", 2)
-        proj.last_commit_ago = parts[0]
-        proj.last_commit_msg = parts[1] if len(parts) > 1 else None
-        try:
-            proj.last_commit_ts = float(parts[2]) if len(parts) > 2 else None
-        except ValueError:
-            pass
-
-    # Total commits
-    count = _run_git(proj.path, ["rev-list", "--count", "HEAD"])
-    try:
-        proj.total_commits = int(count)
-    except ValueError:
-        pass
-
-
 def _collect_project(item: Path) -> ProjectInfo:
     """Collect one project directory."""
     # Probing children of an unreadable directory raises PermissionError
     # (pathlib only swallows ENOENT-class errors, not EACCES)
     try:
+        is_git = (item / ".git").is_dir()
         proj = ProjectInfo(
             name=item.name,
             path=str(item),
-            is_git=(item / ".git").is_dir(),
+            is_git=is_git,
             has_readme=(item / "README.md").exists() or (item / "readme.md").exists(),
             has_package_json=(item / "package.json").exists(),
             has_requirements=(item / "requirements.txt").exists(),
@@ -216,8 +178,31 @@ def _collect_project(item: Path) -> ProjectInfo:
     except OSError:
         pass
 
-    if proj.is_git:
-        _collect_git(proj)
+    if is_git:
+        # Branch
+        proj.branch = _run_git(str(item), ["branch", "--show-current"]) or "HEAD"
+
+        # Last commit
+        log_output = _run_git(str(item), ["log", "-1", "--format=%ar|%s|%ct"])
+        if log_output and "|" in log_output:
+            parts = log_output.split("|", 2)
+            proj.last_commit_ago = parts[0]
+            proj.last_commit_msg = parts[1] if len(parts) > 1 else None
+            try:
+                proj.last_commit_ts = float(parts[2]) if len(parts) > 2 else None
+            except ValueError:
+                pass
+
+        # Dirty files
+        status = _run_git(str(item), ["status", "--porcelain"])
+        proj.dirty_files = len([l for l in status.split("\n") if l.strip()]) if status else 0
+
+        # Total commits
+        count = _run_git(str(item), ["rev-list", "--count", "HEAD"])
+        try:
+            proj.total_commits = int(count)
+        except ValueError:
+            pass
 
     return proj
 
@@ -235,7 +220,11 @@ def collect_projects(projects_dir: str | None = None) -> ProjectsState:
         return ProjectsState(projects_dir=projects_dir)
 
     items = [item for item in entries if item.is_dir() and not item.name.startswith(".")]
-    with ThreadPoolExecutor(max_workers=_MAX_WORKERS) as pool:
+
+    # Most of a scan is waiting for git, so even a one-core machine gains from
+    # four workers; more than eight are no faster on a big one
+    workers = max(4, min(8, os.cpu_count() or 1))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
         projects = list(pool.map(_collect_project, items))
 
     return ProjectsState(projects=projects, projects_dir=projects_dir)
