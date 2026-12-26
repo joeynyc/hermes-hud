@@ -150,9 +150,10 @@ class OverviewNeofetch(Widget):
     }
     """
 
-    def __init__(self, animate: bool = True, **kwargs):
+    def __init__(self, animate: bool = True, data: tuple | None = None, **kwargs):
         super().__init__(**kwargs)
         self._animate = animate
+        self._data = data
         self._container = None
 
     def compose(self) -> ComposeResult:
@@ -218,7 +219,7 @@ class OverviewNeofetch(Widget):
     async def _instant_render(self):
         """Render everything instantly (for refresh)."""
         self._animate = False
-        config, memory, user, skills, sessions, health, projects, cron, corrections = self._collect_data()
+        config, memory, user, skills, sessions, health, projects, cron, corrections = self._data or self._collect_data()
         await self._render_neofetch(config, memory, user, skills, sessions, health, projects, cron, corrections, delay=0)
 
     async def _boot_sequence(self):

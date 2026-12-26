@@ -3,8 +3,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 
 from textual.app import App, ComposeResult
 from textual.binding import Binding
@@ -13,6 +14,7 @@ from textual.theme import Theme
 from textual.widgets import Footer, Header, Static, TabbedContent, TabPane
 
 from .collect import collect_all
+from .collectors.memory import collect_memory
 from .collectors.cron import collect_cron, CronState
 from .collectors.projects import collect_projects, ProjectsState
 from .collectors.health import collect_health, HealthState
@@ -239,6 +241,8 @@ class HermesHUD(App):
         super().__init__()
         self.state: HUDState | None = None
         self._booted = False
+        self._load_lock = asyncio.Lock()
+        self._latest_load = 0
         for theme in HERMES_THEMES:
             self.register_theme(theme)
         self.theme = DEFAULT_THEME
@@ -262,7 +266,7 @@ class HermesHUD(App):
         """Lazy-load tab data when first switching away from overview."""
         if not self._booted and event.pane.id != "tab-overview":
             self._booted = True
-            self._load_data()
+            self.run_worker(self._load_data())
 
     def _status_line(self) -> Static:
         """Create the common status line widget."""
@@ -296,17 +300,38 @@ class HermesHUD(App):
             )
             return default
 
-    def _load_data(self) -> None:
-        """Collect all data and rebuild the dashboard tabs."""
+    async def _load_data(self, refresh_overview: bool = False) -> None:
+        """Collect all data off the event loop, then rebuild the dashboard tabs.
+
+        Loads run one at a time. A request that is still waiting when a newer
+        one arrives is dropped: the newer one collects fresher data.
+        """
+        self._latest_load += 1
+        load = self._latest_load
+        async with self._load_lock:
+            if load == self._latest_load:
+                self._show_data(await asyncio.to_thread(self._collect), refresh_overview)
+
+    @staticmethod
+    def _collect() -> list[Future]:
+        """Run all collectors in parallel and wait for them to finish."""
         with ThreadPoolExecutor(max_workers=8) as pool:
-            f_state = pool.submit(collect_all)
-            f_cron = pool.submit(collect_cron)
-            f_projects = pool.submit(collect_projects)
-            f_health = pool.submit(collect_health)
-            f_corrections = pool.submit(collect_corrections)
-            f_agents = pool.submit(collect_agents)
-            f_profiles = pool.submit(collect_profiles)
-            f_patterns = pool.submit(collect_patterns)
+            return [pool.submit(collect) for collect in (
+                collect_all,
+                collect_memory,
+                collect_cron,
+                collect_projects,
+                collect_health,
+                collect_corrections,
+                collect_agents,
+                collect_profiles,
+                collect_patterns,
+            )]
+
+    def _show_data(self, futures: list[Future], refresh_overview: bool) -> None:
+        """Rebuild the dashboard tabs, and the overview on refresh."""
+        (f_state, f_memory, f_cron, f_projects, f_health, f_corrections,
+         f_agents, f_profiles, f_patterns) = futures
 
         self.state = self._collect_safe(f_state, HUDState(), "dashboard")
         cron = self._collect_safe(f_cron, CronState(), "cron")
@@ -333,15 +358,24 @@ class HermesHUD(App):
         self._populate_tab("profiles", [ProfilesPanel(profiles)])
         self._populate_tab("patterns", [PatternsPanel(patterns)])
 
+        if refresh_overview:
+            data = None  # without dashboard data the overview collects its own
+            if not (f_state.exception() or f_memory.exception()):
+                # f_memory, not self.state: the overview uses the default memory limits
+                data = (
+                    self.state.config, *f_memory.result(), self.state.skills,
+                    self.state.sessions, health, projects, cron, corrections,
+                )
+            overview_scroll = self.query_one("#overview-scroll", VerticalScroll)
+            overview_scroll.remove_children()
+            overview_scroll.mount(OverviewNeofetch(animate=False, data=data))
+            self.notify("Data refreshed!", severity="information")
+
     def action_refresh(self) -> None:
         """Reload all data including overview."""
         self.notify("Refreshing data...")
-        overview_scroll = self.query_one("#overview-scroll", VerticalScroll)
-        overview_scroll.remove_children()
-        overview_scroll.mount(OverviewNeofetch(animate=False))
         self._booted = True
-        self._load_data()
-        self.notify("Data refreshed!", severity="information")
+        self.run_worker(self._load_data(refresh_overview=True))
 
     def action_switch_tab(self, tab_id: str) -> None:
         """Switch to a tab by its ID."""
