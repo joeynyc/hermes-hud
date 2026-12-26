@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-from textual.app import ComposeResult
-from textual.widgets import Static
+from collections.abc import Iterator
 
 from ..collectors.projects import ProjectInfo, ProjectsState
-from . import escape_markup as _esc
+from . import RowsPanel, escape_markup as _esc
 
 
 ACTIVITY_STYLES = {
@@ -18,7 +17,7 @@ ACTIVITY_STYLES = {
 }
 
 
-class ProjectsPanel(Static):
+class ProjectsPanel(RowsPanel):
     """Panel showing all projects and their status."""
 
     DEFAULT_CSS = """
@@ -32,21 +31,21 @@ class ProjectsPanel(Static):
         super().__init__(**kwargs)
         self.projects = projects
 
-    def compose(self) -> ComposeResult:
-        yield Static("[bold]◆ PROJECTS[/bold]")
-        yield Static("")
+    def rows(self) -> Iterator[str]:
+        yield "[bold]◆ PROJECTS[/bold]"
+        yield ""
 
         ps = self.projects
 
         # Summary
-        yield Static(
+        yield (
             f"  [bold]{ps.total}[/bold] projects │ "
             f"[bold]{ps.git_repos}[/bold] git repos │ "
             f"[green bold]{ps.active_count} active[/green bold] │ "
             f"[yellow]{ps.dirty_count} dirty[/yellow]"
         )
-        yield Static(f"  [dim]{ps.projects_dir}[/dim]")
-        yield Static("")
+        yield f"  [dim]{ps.projects_dir}[/dim]"
+        yield ""
 
         # Projects sorted by activity
         sorted_projects = ps.sorted_by_recent()
@@ -58,37 +57,37 @@ class ProjectsPanel(Static):
         no_git = [p for p in sorted_projects if not p.is_git]
 
         if active:
-            yield Static("  [green bold]▶ ACTIVE[/green bold]")
+            yield "  [green bold]▶ ACTIVE[/green bold]"
             for p in active:
                 yield from self._render_project(p, "green")
-            yield Static("")
+            yield ""
 
         if recent:
-            yield Static("  [yellow]◆ RECENT[/yellow]")
+            yield "  [yellow]◆ RECENT[/yellow]"
             for p in recent:
                 yield from self._render_project(p, "yellow")
-            yield Static("")
+            yield ""
 
         if stale:
-            yield Static("  [dim]◇ STALE[/dim]")
+            yield "  [dim]◇ STALE[/dim]"
             for p in stale:
                 yield from self._render_project_compact(p)
-            yield Static("")
+            yield ""
 
         if no_git:
-            yield Static("  [dim]─ NO GIT[/dim]")
+            yield "  [dim]─ NO GIT[/dim]"
             for p in no_git:
                 langs = f" \\[{', '.join(p.languages)}]" if p.languages else ""
                 mod = f" (modified {p.last_modified:%b %d})" if p.last_modified else ""
-                yield Static(f"    [dim]{_esc(p.name)}{langs}{mod}[/dim]")
+                yield f"    [dim]{_esc(p.name)}{langs}{mod}[/dim]"
 
-    def _render_project(self, p: ProjectInfo, color: str) -> list:
+    def _render_project(self, p: ProjectInfo, color: str) -> Iterator[str]:
         """Render a project with full detail."""
         # Name + branch + status
         dirty_tag = f" [red]({p.dirty_files} dirty)[/red]" if p.dirty_files > 0 else " [green](clean)[/green]"
         langs = f" [dim]{_esc(', '.join(p.languages))}[/dim]" if p.languages else ""
 
-        yield Static(
+        yield (
             f"    [{color} bold]{_esc(p.name)}[/{color} bold]"
             f"  [dim]({_esc(p.branch)})[/dim]{dirty_tag}{langs}"
         )
@@ -98,7 +97,7 @@ class ProjectsPanel(Static):
             msg = p.last_commit_msg[:70]
             if len(p.last_commit_msg) > 70:
                 msg += "..."
-            yield Static(
+            yield (
                 f"      [dim]{p.last_commit_ago} │[/dim] {_esc(msg)}"
             )
 
@@ -113,13 +112,13 @@ class ProjectsPanel(Static):
         if p.has_requirements or p.has_pyproject:
             markers.append("pip")
         if markers:
-            yield Static(f"      [dim]{' │ '.join(markers)}[/dim]")
+            yield f"      [dim]{' │ '.join(markers)}[/dim]"
 
-    def _render_project_compact(self, p: ProjectInfo) -> list:
+    def _render_project_compact(self, p: ProjectInfo) -> Iterator[str]:
         """Render a stale project in compact form."""
         dirty_tag = f" [red]({p.dirty_files} dirty)[/red]" if p.dirty_files > 0 else ""
         ago = f" — {p.last_commit_ago}" if p.last_commit_ago else ""
 
-        yield Static(
+        yield (
             f"    [dim]{_esc(p.name)} ({_esc(p.branch)}){dirty_tag}{ago}[/dim]"
         )
