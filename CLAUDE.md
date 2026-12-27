@@ -65,6 +65,6 @@ hermes_hud/
 - **Centralized paths**: All path resolution goes through `collectors/utils.py` (`default_hermes_dir()`, `default_projects_dir()`)
 - 4 registered themes (`hermes-ai`, `hermes-blade-runner`, `hermes-fsociety`, `hermes-anime`) in `hud.py`
 - Tabs are lazy-loaded on first switch via `on_tabbed_content_tab_activated`
-- **Concurrent collection**: `collect.py` uses `ThreadPoolExecutor(max_workers=4)` to parallelize collectors; config collector must complete first (memory limits depend on it). `hud.py._load_data()` uses `max_workers=8` for dashboard refresh.
+- **Concurrent collection**: `collect.py` uses `ThreadPoolExecutor(max_workers=4)` to parallelize collectors; config collector must complete first (memory limits depend on it). `hud.py._load_data()` runs each collector in its own daemon thread, off the event loop, one load at a time. Collectors must only read, and must not share mutable state without a lock.
 - **Graceful degradation**: `_check_hermes_data()` warns but doesn't exit if `~/.hermes/` is missing — all panels render empty, useful for demo/dev.
 - **Snapshot system**: `snapshot.py` captures point-in-time metrics for diff analysis. Snapshots stored as JSONL at `~/.hermes/.hud/snapshots.jsonl`.

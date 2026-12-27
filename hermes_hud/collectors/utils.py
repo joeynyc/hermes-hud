@@ -35,6 +35,16 @@ def read_text_safe(path, default: str = "") -> str:
         return default
 
 
+def pgrep_pattern(name: str) -> str:
+    """Return a `pgrep -f` pattern for name that cannot match a pgrep command.
+
+    `pgrep -f llama-server` also finds other pgrep processes searching for the
+    same name, which makes a stopped service look alive. "[l]lama-server"
+    matches the same processes, but not its own text.
+    """
+    return f"[{name[0]}]{name[1:]}"
+
+
 def load_yaml(text: str):
     """Safe-load YAML, using libyaml when PyYAML was built with it.
 

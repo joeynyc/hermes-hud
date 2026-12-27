@@ -151,9 +151,10 @@ class OverviewNeofetch(Widget):
     }
     """
 
-    def __init__(self, animate: bool = True, **kwargs):
+    def __init__(self, animate: bool = True, data: dict | None = None, **kwargs):
         super().__init__(**kwargs)
         self._animate = animate
+        self._data = data
         self._container = None
         self._pending: list[Static] = []
         self._line_count = 0
@@ -257,7 +258,7 @@ class OverviewNeofetch(Widget):
     async def _instant_render(self):
         """Render everything instantly (for refresh)."""
         self._animate = False
-        await self._render_neofetch(self._collect_data(), delay=0)
+        await self._render_neofetch(self._data or self._collect_data(), delay=0)
 
     async def _boot_sequence(self):
         """Animated boot — data loads progressively with delays."""
@@ -269,6 +270,8 @@ class OverviewNeofetch(Widget):
         spacer = self._spacer
 
         async def get(name):
+            if self._data:
+                return self._data[name]
             # Show what is ready before waiting for more
             if not data[name].done():
                 self._flush()

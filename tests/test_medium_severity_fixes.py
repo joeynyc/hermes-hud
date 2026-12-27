@@ -38,6 +38,7 @@ def test_load_data_survives_collector_failure(env_override, monkeypatch):
         app = hud_mod.HermesHUD()
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.press("2")  # triggers _load_data
+            await app.workers.wait_for_complete()
             await pilot.pause()
             assert app.is_running, "a failing collector must not crash the app"
 
@@ -388,6 +389,7 @@ def test_iso_activity_is_rendered_in_textual_panels(fake_hermes_home, env_overri
         app = HermesHUD()
         async with app.run_test(size=(160, 48)) as pilot:
             await pilot.press("2")
+            await app.workers.wait_for_complete()
             await pilot.pause()
             session_panel = app.query_one(SessionsPanel)
             patterns_panel = app.query_one(PatternsPanel)

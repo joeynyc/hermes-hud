@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 
-from .utils import default_hermes_dir
+from .utils import default_hermes_dir, pgrep_pattern
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -104,7 +104,7 @@ def _check_process(name: str, pattern: str) -> ServiceStatus:
     """Check if a process matching pattern is running."""
     try:
         result = subprocess.run(
-            ["pgrep", "-f", pattern],
+            ["pgrep", "-f", pgrep_pattern(pattern)],
             capture_output=True, text=True, timeout=5,
         )
         pids = [int(p) for p in result.stdout.strip().split("\n") if p.strip()]
