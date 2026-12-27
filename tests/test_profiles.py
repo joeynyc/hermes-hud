@@ -5,6 +5,7 @@ import socket
 import threading
 
 import pytest
+from hermes_hud.collectors import profiles as profiles_collector
 from hermes_hud.collectors.profiles import collect_profiles
 from hermes_hud.models import ProfileInfo, ProfilesState
 
@@ -189,29 +190,68 @@ class TestServiceChecks:
     @pytest.fixture
     def collect(self, tmp_path, monkeypatch):
         """Collect profiles given as {name: base_url}; returns the custom ones."""
-        def run(base_urls, limit):
-            monkeypatch.setattr("hermes_hud.collectors.profiles._SERVER_CHECK_SECONDS", limit)
+        monkeypatch.setattr(profiles_collector, "_server_checks", {})
+
+        def run(base_urls, wait, total=10):
+            monkeypatch.setattr(profiles_collector, "_SERVER_WAIT_SECONDS", wait)
+            monkeypatch.setattr(profiles_collector, "_SERVER_TOTAL_SECONDS", total)
             for name, url in base_urls.items():
                 profile_dir = tmp_path / "profiles" / name
-                profile_dir.mkdir(parents=True)
+                profile_dir.mkdir(parents=True, exist_ok=True)
                 (profile_dir / "config.yaml").write_text(f"model:\n  base_url: {url}\n")
             return collect_profiles(str(tmp_path)).profiles[1:]
         return run
 
     def test_hung_server_is_stopped(self, serve, collect):
-        profile, = collect({"a": serve(_hung)}, limit=0.3)
+        profile, = collect({"a": serve(_hung)}, wait=0.3)
         assert profile.server_status == "stopped"
 
     def test_dripping_server_is_cut_off_by_total_limit(self, serve, collect):
-        """Each byte arrives well within the limit, the whole answer does not."""
+        """Each byte arrives well within the wait, the whole answer takes 4 s."""
         def drip(conn, stop):
             for byte in HEALTHY:
                 conn.sendall(bytes([byte]))
                 if stop.wait(0.1):
                     return
 
-        profile, = collect({"a": serve(drip)}, limit=0.5)
+        profile, = collect({"a": serve(drip)}, wait=2, total=0.5)
         assert profile.server_status == "stopped"
+
+    def test_answer_in_parts_is_running(self, serve, collect):
+        """Every part arrives within the wait, though the whole answer does not."""
+        def in_parts(conn, stop):
+            stop.wait(0.6)
+            conn.sendall(HEALTHY[:17])
+            stop.wait(0.6)
+            conn.sendall(HEALTHY[17:])
+
+        profile, = collect({"a": serve(in_parts)}, wait=1)
+        assert profile.server_status == "running"
+
+    def test_unfinished_check_is_not_repeated(self, serve, collect):
+        """Refreshing must not pile up connections to a server that never finishes."""
+        release = threading.Event()
+        requests = []
+
+        def stuck_at_first(conn, stop):
+            requests.append(1)
+            if len(requests) == 1:
+                release.wait(10)
+            else:
+                conn.sendall(HEALTHY)
+
+        urls = {"a": serve(stuck_at_first)}
+        for _ in range(5):
+            profile, = collect(urls, wait=10, total=0.2)
+            assert profile.server_status == "stopped"
+        assert len(requests) == 1
+
+        # Once the old check has ended, the next refresh asks again
+        release.set()
+        check, = profiles_collector._server_checks.values()
+        check.join(5)
+        profile, = collect(urls, wait=10)
+        assert profile.server_status == "running"
 
     def test_mixed_servers_keep_order_and_status(self, serve, collect, tmp_path, monkeypatch):
         systemctl = tmp_path / "bin" / "systemctl"
@@ -225,7 +265,7 @@ class TestServiceChecks:
         profiles = collect({
             "d": serve(_healthy), "c": serve(_hung), "b": serve(_healthy),
             "a": serve(_hung), "e": "https://api.example.com/v1",
-        }, limit=1)
+        }, wait=1)
         assert [(p.name, p.server_status, p.gateway_status) for p in profiles] == [
             ("a", "stopped", "inactive"),
             ("b", "running", "active"),
@@ -245,7 +285,7 @@ class TestServiceChecks:
                 return
             conn.sendall(HEALTHY)
 
-        profiles = collect({f"p{i}": serve(answer_together) for i in range(5)}, limit=5)
+        profiles = collect({f"p{i}": serve(answer_together) for i in range(5)}, wait=5)
         assert [p.server_status for p in profiles] == ["running"] * 5
 
     def test_shared_server_is_asked_once(self, serve, collect):
@@ -257,6 +297,6 @@ class TestServiceChecks:
             conn.sendall(HEALTHY)
 
         url = serve(count)
-        profiles = collect({"a": url, "b": url, "c": url}, limit=5)
+        profiles = collect({"a": url, "b": url, "c": url}, wait=5)
         assert [p.server_status for p in profiles] == ["running"] * 3
         assert len(requests) == 1

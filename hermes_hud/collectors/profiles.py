@@ -8,12 +8,13 @@ import os
 import sqlite3
 import subprocess
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
 from urllib.parse import urlparse
-from urllib.request import OpenerDirector, build_opener
+from urllib.request import build_opener
 from urllib.error import URLError
 
 from .memory import MEMORY_MAX_CHARS, USER_MAX_CHARS
@@ -21,8 +22,8 @@ from .utils import default_hermes_dir, load_yaml, safe_get
 from ..models import ProfileInfo, ProfilesState
 
 _ALIAS_BIN_DIRS = [os.path.expanduser("~/.local/bin"), "/usr/local/bin"]
-_SERVER_CHECK_SECONDS = 2
-_opener_lock = threading.Lock()
+_SERVER_WAIT_SECONDS = 2   # for the connection and for each read
+_SERVER_TOTAL_SECONDS = 4  # for the whole check, two full waits
 
 
 def _parse_yaml_safe(text: str) -> dict:
@@ -193,53 +194,72 @@ def _check_gateway_status(profile_name: str) -> str:
         return "unknown"
 
 
-@functools.cache
-def _url_opener() -> OpenerDirector:
-    """Opener shared by all server checks; building one loads the CA certificates."""
-    return build_opener()
+# urlopen() would build one per thread on first use, each loading the CA certificates
+_url_opener = functools.cache(build_opener)
 
 
-def _check_server_status(base_url: str) -> str:
-    """Check if a local llama-server is responding."""
-    if not base_url or "localhost" not in base_url:
-        return "n/a"
-    status = "stopped"
+class _ServerCheck(threading.Thread):
+    """Ask a local llama-server for its health.
 
-    def probe():
-        nonlocal status
+    The socket timeout restarts on every received byte, so result() sets the
+    total limit. As a daemon thread, a stuck check cannot delay quitting.
+    """
+
+    def __init__(self, base_url: str):
+        super().__init__(daemon=True)
+        self.base_url = base_url
+        self.status = "stopped"
+        self.deadline = time.monotonic() + _SERVER_TOTAL_SECONDS
+
+    def run(self) -> None:
         try:
-            parsed = urlparse(base_url)
+            parsed = urlparse(self.base_url)
             health_url = f"{parsed.scheme}://{parsed.netloc}/health"
-            # urlopen() would build one opener per thread on first use
-            with _opener_lock:
+            with _server_lock:
                 opener = _url_opener()
-            resp = opener.open(health_url, timeout=_SERVER_CHECK_SECONDS)
+            resp = opener.open(health_url, timeout=_SERVER_WAIT_SECONDS)
             if resp.status == 200:
-                status = "running"
+                self.status = "running"
         except Exception:
             # URLError/OSError/ValueError, plus http.client oddities like
             # InvalidURL for a malformed port — a health probe must never raise
             pass
 
-    # The socket timeout restarts on every received byte, so join() sets the
-    # total limit; a daemon thread left behind cannot delay quitting.
-    thread = threading.Thread(target=probe, daemon=True)
-    thread.start()
-    thread.join(_SERVER_CHECK_SECONDS)
-    return status
+    def result(self) -> str:
+        self.join(max(0, self.deadline - time.monotonic()))
+        return self.status
+
+
+_server_lock = threading.Lock()
+_server_checks: dict[str, _ServerCheck] = {}  # latest check of each URL
+
+
+def _start_server_check(base_url: str) -> _ServerCheck:
+    """Start a check, or return the previous one if it is still running."""
+    with _server_lock:
+        check = _server_checks.get(repr(base_url))
+        if check is None or not check.is_alive():
+            check = _server_checks[repr(base_url)] = _ServerCheck(base_url)
+            check.start()
+        return check
 
 
 def _check_services(profiles: list[ProfileInfo]) -> None:
-    """Fill in gateway and server status, checking all profiles at the same time."""
-    # One request per distinct URL: profiles often share a server, and a burst
-    # of requests could push a slow one past the time limit.
-    urls = {repr(p.base_url): p.base_url for p in profiles}
-    with ThreadPoolExecutor(max_workers=32) as pool:
+    """Fill in gateway and server status, checking the profiles at the same time."""
+    checks = {}  # one per distinct URL, as profiles often share a server
+    for profile in profiles:
+        url = profile.base_url
+        if url and "localhost" in url and repr(url) not in checks:
+            checks[repr(url)] = _start_server_check(url)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
         gateways = pool.map(_check_gateway_status, [p.name for p in profiles])
-        servers = dict(zip(urls, pool.map(_check_server_status, urls.values())))
         for profile, gateway in zip(profiles, gateways):
             profile.gateway_status = gateway
-            profile.server_status = servers[repr(profile.base_url)]
+
+    for profile in profiles:
+        check = checks.get(repr(profile.base_url))
+        profile.server_status = check.result() if check else "n/a"
 
 
 def _collect_single_profile(profile_dir: Path, name: str, is_default: bool = False) -> ProfileInfo:
