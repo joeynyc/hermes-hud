@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import asyncio
 import os
-from concurrent.futures import Future, ThreadPoolExecutor
+import threading
+from concurrent.futures import Future
+from functools import partial
 
 from textual.app import App, ComposeResult
 from textual.binding import Binding
@@ -132,6 +134,21 @@ TAB_DEFS = [
     ("profiles",    "▣ Profiles",    "8"),
     ("patterns",    "◈ Patterns",    "9"),
 ]
+
+
+def _start(collect) -> Future:
+    """Run a collector in a daemon thread, so quitting does not wait for it."""
+    future = Future()
+    future.set_running_or_notify_cancel()  # from here on it cannot be cancelled
+
+    def run():
+        try:
+            future.set_result(collect())
+        except BaseException as exc:
+            future.set_exception(exc)
+
+    threading.Thread(target=run, daemon=True).start()
+    return future
 
 
 class HermesHUD(App):
@@ -267,7 +284,7 @@ class HermesHUD(App):
         """Lazy-load tab data when first switching away from overview."""
         if not self._booted and event.pane.id != "tab-overview":
             self._booted = True
-            self.run_worker(self._load_data())
+            self.run_worker(self._load_data)
 
     def _status_line(self) -> Static:
         """Create the common status line widget."""
@@ -310,14 +327,9 @@ class HermesHUD(App):
         self._latest_load += 1
         load = self._latest_load
         async with self._load_lock:
-            if load == self._latest_load:
-                self._show_data(await asyncio.to_thread(self._collect), refresh_overview)
-
-    @staticmethod
-    def _collect() -> list[Future]:
-        """Run all collectors in parallel and wait for them to finish."""
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            return [pool.submit(collect) for collect in (
+            if load != self._latest_load:
+                return
+            futures = [_start(collect) for collect in (
                 collect_all,
                 collect_memory,
                 collect_cron,
@@ -328,6 +340,8 @@ class HermesHUD(App):
                 collect_profiles,
                 collect_patterns,
             )]
+            await asyncio.gather(*map(asyncio.wrap_future, futures), return_exceptions=True)
+            self._show_data(futures, refresh_overview)
 
     def _show_data(self, futures: list[Future], refresh_overview: bool) -> None:
         """Rebuild the dashboard tabs, and the overview on refresh."""
@@ -376,7 +390,7 @@ class HermesHUD(App):
         """Reload all data including overview."""
         self.notify("Refreshing data...")
         self._booted = True
-        self.run_worker(self._load_data(refresh_overview=True))
+        self.run_worker(partial(self._load_data, refresh_overview=True))
 
     def action_switch_tab(self, tab_id: str) -> None:
         """Switch to a tab by its ID."""

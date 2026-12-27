@@ -18,6 +18,7 @@ class GatedProjects:
     def __init__(self):
         self.name = "first"
         self.calls = 0
+        self.finished = 0
         self.started = threading.Event()
         self.gate = threading.Event()
 
@@ -27,6 +28,7 @@ class GatedProjects:
         self.started.set()
         # The timeout only matters if a load blocks the event loop again.
         self.gate.wait(timeout=5)
+        self.finished += 1
         return state
 
 
@@ -90,16 +92,39 @@ def test_refreshes_during_load_merge_into_one_with_fresh_data(projects):
     asyncio.run(run())
 
 
-def test_quit_during_load_discards_the_result(projects):
+def test_quit_does_not_wait_for_a_running_load(projects):
     async def run():
         app = hud_mod.HermesHUD()
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.press("r")
             assert await asyncio.to_thread(projects.started.wait, 5)
             await pilot.press("q")
-        assert not projects.gate.is_set(), "exit must not wait for the load"
         assert app.state is None
-        projects.gate.set()
+
+    asyncio.run(run())  # closing the event loop must not wait either
+    assert projects.finished == 0
+
+
+def test_failing_collector_warns_and_leaves_an_empty_panel(projects, monkeypatch):
+    def boom():
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(hud_mod, "collect_cron", boom)
+    projects.gate.set()
+
+    async def run():
+        app = hud_mod.HermesHUD()
+        warnings = []
+        notify = app.notify
+        monkeypatch.setattr(app, "notify", lambda message, **kwargs: (
+            warnings.append(message) if kwargs.get("severity") == "warning" else notify(message, **kwargs)
+        ))
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.press("r")
+            await _settle(app, pilot)
+            assert warnings == ["cron data unavailable (RuntimeError)"]
+            assert "No cron jobs" in _text(app, "cron")
+            assert "first" in _text(app, "projects")
 
     asyncio.run(run())
 
