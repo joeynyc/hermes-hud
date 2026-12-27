@@ -3,6 +3,7 @@
 import os
 import socket
 import threading
+from contextlib import suppress
 
 import pytest
 from hermes_hud.collectors import profiles as profiles_collector
@@ -172,7 +173,10 @@ def serve():
     yield start
     stop.set()
     for listener in listeners:
-        listener.shutdown(socket.SHUT_RDWR)
+        # Wakes accept() on Linux. macOS refuses this on a listening socket;
+        # there close() wakes it.
+        with suppress(OSError):
+            listener.shutdown(socket.SHUT_RDWR)
         listener.close()
 
 
