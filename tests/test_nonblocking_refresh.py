@@ -59,11 +59,11 @@ def test_ui_responds_during_load(projects):
     async def run():
         app = hud_mod.HermesHUD()
         async with app.run_test(size=(100, 30)) as pilot:
-            await pilot.press("2")
+            await pilot.press("4")
             assert await asyncio.to_thread(projects.started.wait, 5)
-            await pilot.press("4", "ctrl+p")
-            assert app.state is None, "load must still be running"
-            assert app.query_one("#tabs").active == "tab-projects"
+            await pilot.press("2", "ctrl+p")
+            assert projects.finished == 0, "load must still be running"
+            assert app.query_one("#tabs").active == "tab-dashboard"
             assert len(app.screen_stack) == 2, "command palette must open"
 
             projects.gate.set()
@@ -77,7 +77,7 @@ def test_refreshes_during_load_merge_into_one_with_fresh_data(projects):
     async def run():
         app = hud_mod.HermesHUD()
         async with app.run_test(size=(100, 30)) as pilot:
-            await pilot.press("r")
+            await pilot.press("4")
             assert await asyncio.to_thread(projects.started.wait, 5)
             projects.name = "second"  # changed after the running load read it
             await pilot.press("r", "r", "r")
@@ -96,10 +96,9 @@ def test_quit_does_not_wait_for_a_running_load(projects):
     async def run():
         app = hud_mod.HermesHUD()
         async with app.run_test(size=(100, 30)) as pilot:
-            await pilot.press("r")
+            await pilot.press("4")
             assert await asyncio.to_thread(projects.started.wait, 5)
             await pilot.press("q")
-        assert app.state is None
 
     asyncio.run(run())  # closing the event loop must not wait either
     assert projects.finished == 0
@@ -120,18 +119,20 @@ def test_failing_collector_warns_and_leaves_an_empty_panel(projects, monkeypatch
             warnings.append(message) if kwargs.get("severity") == "warning" else notify(message, **kwargs)
         ))
         async with app.run_test(size=(100, 30)) as pilot:
-            await pilot.press("r")
+            await pilot.press("3")
             await _settle(app, pilot)
             assert warnings == ["cron data unavailable (RuntimeError)"]
             assert "No cron jobs" in _text(app, "cron")
+            await pilot.press("4")
+            await _settle(app, pilot)
             assert "first" in _text(app, "projects")
 
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("broken", [None, "collect_all", "collect_memory"])
+@pytest.mark.parametrize("broken", [None, "memory", "sessions"])
 def test_refreshed_overview_matches_the_boot_overview(projects, env_override, monkeypatch, broken):
-    """The overview keeps its content, also when the shared data is incomplete."""
+    """The overview keeps its content, also when a data source is broken."""
     monkeypatch.setattr(hud_mod, "collect_projects", collect_projects)
     # Real health data depends on the processes running on this machine.
     health = HealthState(services=[ServiceStatus(name="gateway", running=True, pid=1)])
@@ -146,7 +147,8 @@ def test_refreshed_overview_matches_the_boot_overview(projects, env_override, mo
     if broken:
         def boom():
             raise RuntimeError("boom")
-        monkeypatch.setattr(hud_mod, broken, boom)
+        monkeypatch.setattr(hud_mod, f"collect_{broken}", boom)
+        monkeypatch.setattr(f"hermes_hud.collectors.{broken}.collect_{broken}", boom)
 
     async def run():
         app = hud_mod.HermesHUD()
