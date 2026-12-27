@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import textwrap
-
-from textual.app import ComposeResult
-from textual.widgets import Static
+from collections.abc import Iterator
 
 from ..collectors.corrections import Correction, CorrectionsState
-from . import escape_markup as _esc
+from . import RowsPanel, escape_markup as _esc
 
 
 SEVERITY_STYLES = {
@@ -18,7 +16,7 @@ SEVERITY_STYLES = {
 }
 
 
-class CorrectionsPanel(Static):
+class CorrectionsPanel(RowsPanel):
     """Panel showing correction events and lessons learned."""
 
     DEFAULT_CSS = """
@@ -32,17 +30,17 @@ class CorrectionsPanel(Static):
         super().__init__(**kwargs)
         self.corrections = corrections
 
-    def compose(self) -> ComposeResult:
+    def rows(self) -> Iterator[str]:
         c = self.corrections
 
-        yield Static("[bold]✦ CORRECTIONS & LESSONS LEARNED[/bold]")
-        yield Static("")
+        yield "[bold]✦ CORRECTIONS & LESSONS LEARNED[/bold]"
+        yield ""
 
         # Summary
         sev = c.by_severity()
         src = c.by_source()
 
-        yield Static(
+        yield (
             f"  [bold]{c.total}[/bold] corrections absorbed │ "
             f"[red bold]{sev.get('critical', 0)} critical[/red bold] │ "
             f"[yellow]{sev.get('major', 0)} major[/yellow] │ "
@@ -51,23 +49,23 @@ class CorrectionsPanel(Static):
         source_parts = []
         for s, count in sorted(src.items(), key=lambda x: -x[1]):
             source_parts.append(f"{s}: {count}")
-        yield Static(f"  [dim]Sources: {' │ '.join(source_parts)}[/dim]")
-        yield Static("")
+        yield f"  [dim]Sources: {' │ '.join(source_parts)}[/dim]"
+        yield ""
 
         if not c.corrections:
-            yield Static("  [dim]No corrections recorded yet. This is either impressive or suspicious.[/dim]")
+            yield "  [dim]No corrections recorded yet. This is either impressive or suspicious.[/dim]"
             return
 
         # Explanation
-        yield Static(
+        yield (
             "  [dim italic]These are moments where I was wrong, corrected, or learned"
             " something the hard way.[/dim italic]"
         )
-        yield Static(
+        yield (
             "  [dim italic]Critical = user caught a concrete error. Major = gotcha/pitfall absorbed."
             " Minor = limitation noted.[/dim italic]"
         )
-        yield Static("")
+        yield ""
 
         # Critical first, then major, then minor
         for severity_level in ["critical", "major", "minor"]:
@@ -76,9 +74,9 @@ class CorrectionsPanel(Static):
                 continue
 
             style, icon = SEVERITY_STYLES[severity_level]
-            yield Static(f"  [{style}]{'─' * 60}[/{style}]")
-            yield Static(f"  [{style}]{icon} {severity_level.upper()} ({len(items)})[/{style}]")
-            yield Static("")
+            yield f"  [{style}]{'─' * 60}[/{style}]"
+            yield f"  [{style}]{icon} {severity_level.upper()} ({len(items)})[/{style}]"
+            yield ""
 
             for cor in items:
                 ts_str = cor.timestamp.strftime("%Y-%m-%d %H:%M") if cor.timestamp else ""
@@ -86,14 +84,14 @@ class CorrectionsPanel(Static):
                 # Header line
                 source_tag = f"[dim]({cor.source})[/dim]"
                 time_tag = f"[dim]{ts_str}[/dim] " if ts_str else ""
-                yield Static(f"  [{style}]{icon}[/{style}] {time_tag}{source_tag}")
+                yield f"  [{style}]{icon}[/{style}] {time_tag}{source_tag}"
 
                 # Detail — show the full correction text wrapped
                 for line in textwrap.fill(cor.detail, width=90).split("\n"):
-                    yield Static(f"    [{style}]{_esc(line)}[/{style}]")
+                    yield f"    [{style}]{_esc(line)}[/{style}]"
 
                 # Session context
                 if cor.session_title:
-                    yield Static(f"    [dim]↳ session: {_esc(cor.session_title)}[/dim]")
+                    yield f"    [dim]↳ session: {_esc(cor.session_title)}[/dim]"
 
-                yield Static("")
+                yield ""

@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-from textual.app import ComposeResult
-from textual.widgets import Static
+from collections.abc import Iterator
 
 from ..models import TimelineEvent
-from . import escape_markup as _esc
+from . import RowsPanel, escape_markup as _esc
 
 # Styling by event type
 EVENT_STYLES = {
@@ -18,7 +17,7 @@ EVENT_STYLES = {
 }
 
 
-class TimelinePanel(Static):
+class TimelinePanel(RowsPanel):
     """Panel showing chronological growth events."""
 
     DEFAULT_CSS = """
@@ -33,9 +32,9 @@ class TimelinePanel(Static):
         super().__init__(**kwargs)
         self.events = events
 
-    def compose(self) -> ComposeResult:
-        yield Static("[bold]⚗ GROWTH TIMELINE[/bold]")
-        yield Static("")
+    def rows(self) -> Iterator[str]:
+        yield "[bold]⚗ GROWTH TIMELINE[/bold]"
+        yield ""
 
         # Filter to interesting events (skip individual sessions, show milestones + growth)
         interesting = [
@@ -48,22 +47,22 @@ class TimelinePanel(Static):
 
         # Show milestones and growth events
         if interesting:
-            yield Static("  [bold underline]Key Growth Moments[/bold underline]")
+            yield "  [bold underline]Key Growth Moments[/bold underline]"
             for event in interesting:
                 style = EVENT_STYLES.get(event.event_type, "dim")
-                yield Static(
+                yield (
                     f"  [{style}]{event.icon} {event.timestamp:%Y-%m-%d %H:%M} │ "
                     f"{_esc(event.title)}[/{style}]"
                 )
                 if event.detail:
-                    yield Static(f"    [dim]{_esc(event.detail)}[/dim]")
+                    yield f"    [dim]{_esc(event.detail)}[/dim]"
         else:
-            yield Static("  [dim]No notable growth events yet.[/dim]")
+            yield "  [dim]No notable growth events yet.[/dim]"
 
-        yield Static("")
+        yield ""
 
         # Session summary by day
-        yield Static("  [bold underline]Session Log (by day)[/bold underline]")
+        yield "  [bold underline]Session Log (by day)[/bold underline]"
         # Group sessions by date
         by_day: dict[str, list[TimelineEvent]] = {}
         for e in sessions:
@@ -71,10 +70,10 @@ class TimelinePanel(Static):
             by_day.setdefault(day, []).append(e)
 
         for day, day_events in sorted(by_day.items()):
-            yield Static(
+            yield (
                 f"  [bold]{day}[/bold] — {len(day_events)} session{'s' if len(day_events) != 1 else ''}"
             )
             for e in day_events[:3]:  # show up to 3 per day
-                yield Static(f"    [dim]{e.icon} {_esc(e.title)}[/dim]")
+                yield f"    [dim]{e.icon} {_esc(e.title)}[/dim]"
             if len(day_events) > 3:
-                yield Static(f"    [dim]  ... and {len(day_events) - 3} more[/dim]")
+                yield f"    [dim]  ... and {len(day_events) - 3} more[/dim]"

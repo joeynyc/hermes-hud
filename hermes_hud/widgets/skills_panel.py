@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-from textual.app import ComposeResult
-from textual.widgets import Static
+from collections.abc import Iterator
 
 from ..models import SkillsState
-from . import escape_markup as _esc
+from . import RowsPanel, escape_markup as _esc
 
 
-class SkillsPanel(Static):
+class SkillsPanel(RowsPanel):
     """Panel showing skill library overview."""
 
     DEFAULT_CSS = """
@@ -24,34 +23,34 @@ class SkillsPanel(Static):
         super().__init__(**kwargs)
         self.skills = skills
 
-    def compose(self) -> ComposeResult:
-        yield Static("[bold]⚙ SKILL LIBRARY[/bold]")
-        yield Static("")
+    def rows(self) -> Iterator[str]:
+        yield "[bold]⚙ SKILL LIBRARY[/bold]"
+        yield ""
 
-        yield Static(
+        yield (
             f"  [bold]{self.skills.total}[/bold] skills │ "
             f"[bold green]{self.skills.custom_count}[/bold green] custom │ "
             f"{self.skills.total - self.skills.custom_count} bundled │ "
             f"{len(self.skills.category_counts())} categories"
         )
-        yield Static("")
+        yield ""
 
         # Category bar chart
-        yield Static("  [bold underline]Categories[/bold underline]")
+        yield "  [bold underline]Categories[/bold underline]"
         cat_counts = self.skills.category_counts()
         max_count = max(cat_counts.values()) if cat_counts else 1
         for cat, count in sorted(cat_counts.items(), key=lambda x: -x[1]):
             bar_len = int(count / max_count * 25)
             bar = "▓" * bar_len
-            yield Static(f"  {_esc(cat):<24} [cyan]{bar}[/cyan] {count}")
+            yield f"  {_esc(cat):<24} [cyan]{bar}[/cyan] {count}"
 
-        yield Static("")
+        yield ""
 
         # Recently modified
-        yield Static("  [bold underline]Recently Modified[/bold underline]")
+        yield "  [bold underline]Recently Modified[/bold underline]"
         for skill in self.skills.recently_modified(5):
             custom_tag = " [green]★ custom[/green]" if skill.is_custom else ""
-            yield Static(
+            yield (
                 f"  {skill.modified_at:%Y-%m-%d %H:%M} │ "
                 f"[bold]{_esc(skill.name)}[/bold] ({_esc(skill.category)}){custom_tag}"
             )

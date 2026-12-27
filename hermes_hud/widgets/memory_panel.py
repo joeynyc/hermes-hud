@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 from rich.markup import escape
-from textual.app import ComposeResult
-from textual.widgets import Static
 
 from ..models import MemoryState
+from . import RowsPanel
 
 # Category styling
 CATEGORY_STYLES = {
@@ -19,7 +20,7 @@ CATEGORY_STYLES = {
 }
 
 
-class MemoryPanel(Static):
+class MemoryPanel(RowsPanel):
     """Panel showing memory entries categorized and color-coded."""
 
     DEFAULT_CSS = """
@@ -35,39 +36,39 @@ class MemoryPanel(Static):
         self.memory = memory
         self.user = user
 
-    def compose(self) -> ComposeResult:
-        yield Static("[bold]◎ MEMORY & LEARNING[/bold]")
-        yield Static("")
+    def rows(self) -> Iterator[str]:
+        yield "[bold]◎ MEMORY & LEARNING[/bold]"
+        yield ""
 
         # Summary
         mem_cats = self.memory.count_by_category()
         usr_cats = self.user.count_by_category()
         corrections = mem_cats.get("correction", 0) + usr_cats.get("correction", 0)
-        yield Static(
+        yield (
             f"  {self.memory.entry_count + self.user.entry_count} total entries │ "
             f"[red bold]{corrections} corrections absorbed[/red bold]"
         )
-        yield Static("")
+        yield ""
 
         # Memory entries
-        yield Static("  [bold underline]Agent Memory[/bold underline] "
-                     f"[dim]({self.memory.capacity_pct:.0f}% capacity)[/dim]")
+        yield ("  [bold underline]Agent Memory[/bold underline] "
+               f"[dim]({self.memory.capacity_pct:.0f}% capacity)[/dim]")
         yield from self._render_entries(self.memory.entries)
 
-        yield Static("")
+        yield ""
 
         # User profile entries
-        yield Static("  [bold underline]User Profile[/bold underline] "
-                     f"[dim]({self.user.capacity_pct:.0f}% capacity)[/dim]")
+        yield ("  [bold underline]User Profile[/bold underline] "
+               f"[dim]({self.user.capacity_pct:.0f}% capacity)[/dim]")
         yield from self._render_entries(self.user.entries)
 
-        yield Static("")
+        yield ""
 
         # Legend
         legend_parts = []
         for cat, (style, icon) in CATEGORY_STYLES.items():
             legend_parts.append(f"[{style}]{icon} {cat}[/{style}]")
-        yield Static("  " + "  ".join(legend_parts))
+        yield "  " + "  ".join(legend_parts)
 
     @staticmethod
     def _render_entries(entries):
@@ -76,4 +77,4 @@ class MemoryPanel(Static):
             text = escape(entry.text.replace("\n", " "))
             if len(text) > 100:
                 text = text[:97] + "..."
-            yield Static(f"  [{style}]{icon} {text}[/{style}]")
+            yield f"  [{style}]{icon} {text}[/{style}]"

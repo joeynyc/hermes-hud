@@ -14,7 +14,6 @@ import time
 from datetime import datetime
 
 import pytest
-from textual.content import Content
 
 
 # ── Fix 1: --snapshot persists ──────────────────────────────────────────
@@ -71,30 +70,11 @@ HOSTILE_CLOSE = "[/var/log]"   # raised MarkupError when unescaped
 HOSTILE_TAG = "[wip]"          # silently swallowed when unescaped
 
 
-def _render_lines(module, panel_factory):
-    """Capture every markup string a panel passes to Static during compose."""
-    recorded = []
-
-    class Recorder:
-        def __init__(self, content="", **kw):
-            recorded.append(str(content))
-
-    real = module.Static
-    module.Static = Recorder
-    try:
-        list(panel_factory().compose())
-    finally:
-        module.Static = real
-    return recorded
-
-
-def _assert_renders(module, panel_factory, *needles):
-    plain = []
-    for line in _render_lines(module, panel_factory):
-        plain.append(Content.from_markup(line).plain)  # raises if unescaped [/...]
-    joined = "\n".join(plain)
+def _assert_renders(panel, *needles):
+    # render() parses the markup: raises on unescaped [/...], drops [word]
+    text = "\n".join(widget.render().plain for widget in panel.compose())
     for needle in needles:
-        assert needle in joined, f"{needle!r} lost from rendered output"
+        assert needle in text, f"{needle!r} lost from rendered output"
 
 
 def test_cron_panel_escapes_user_data():
@@ -108,7 +88,7 @@ def test_cron_panel_escapes_user_data():
         last_run_at="2026-06-10T01:00:00", last_status="error",
         last_error=f"OSError at {HOSTILE_CLOSE}", paused_reason=None,
     )
-    _assert_renders(mod, lambda: mod.CronPanel(CronState(jobs=[job])),
+    _assert_renders(mod.CronPanel(CronState(jobs=[job])),
                     f"{HOSTILE_TAG} cleanup", HOSTILE_CLOSE)
 
 
@@ -121,7 +101,7 @@ def test_corrections_panel_escapes_user_data():
         detail=f"you said {HOSTILE_CLOSE} holds {HOSTILE_TAG} configs",
         session_title=f"{HOSTILE_TAG} fix nginx", severity="critical",
     )
-    _assert_renders(mod, lambda: mod.CorrectionsPanel(CorrectionsState(corrections=[cor])),
+    _assert_renders(mod.CorrectionsPanel(CorrectionsState(corrections=[cor])),
                     HOSTILE_CLOSE, f"{HOSTILE_TAG} configs", f"{HOSTILE_TAG} fix nginx")
 
 
@@ -136,7 +116,7 @@ def test_timeline_panel_escapes_user_data():
         TimelineEvent(timestamp=datetime(2026, 6, 2), event_type="session",
                       title=f"{HOSTILE_TAG} daily session"),
     ]
-    _assert_renders(mod, lambda: mod.TimelinePanel(events),
+    _assert_renders(mod.TimelinePanel(events),
                     f"{HOSTILE_TAG} first session", HOSTILE_CLOSE,
                     f"{HOSTILE_TAG} daily session")
 
@@ -151,8 +131,23 @@ def test_projects_panel_escapes_user_data():
         last_commit_ago="2 hours ago", last_commit_ts=time.time(),
         dirty_files=1, total_commits=3, languages=["Python"],
     )
-    _assert_renders(mod, lambda: mod.ProjectsPanel(ProjectsState(projects=[proj], projects_dir="/x")),
+    _assert_renders(mod.ProjectsPanel(ProjectsState(projects=[proj], projects_dir="/x")),
                     "proj[1]", f"feat/{HOSTILE_TAG}", "[ci skip]", HOSTILE_CLOSE)
+
+
+def test_unclosed_markup_does_not_reach_later_rows():
+    from hermes_hud.models import TimelineEvent
+    from hermes_hud.widgets.timeline_panel import TimelinePanel
+
+    # the trailing backslash escapes the closing tag the panel adds
+    events = [TimelineEvent(timestamp=datetime(2026, 6, 1), event_type="milestone",
+                            title=title, detail="")
+              for title in ("saved to C:\\", "next event")]
+    (text,) = [text for widget in TimelinePanel(events).compose()
+               if "saved to" in (text := widget.render()).plain]
+    row_end = text.plain.index("\n", text.plain.index("saved to"))
+    (event_style,) = [s for s in text.spans if s.start < row_end <= s.end]
+    assert event_style.end == row_end
 
 
 def test_agents_panel_escapes_user_data():
@@ -168,7 +163,7 @@ def test_agents_panel_escapes_user_data():
                                        title=f"{HOSTILE_TAG} chat",
                                        started_at=datetime(2026, 6, 1))],
     )
-    _assert_renders(mod, lambda: mod.AgentsPanel(state, CronState()),
+    _assert_renders(mod.AgentsPanel(state, CronState()),
                     f"~/projects/{HOSTILE_TAG} thing", "my[session]:0.1",
                     f"{HOSTILE_TAG} chat")
 
@@ -185,17 +180,17 @@ def test_skills_overview_profiles_panels_escape_user_data():
         SkillInfo(name=f"{HOSTILE_TAG} skill", category="dev[ops]",
                   description="", path="/x", modified_at=datetime(2026, 6, 1)),
     ])
-    _assert_renders(skills_mod, lambda: skills_mod.SkillsPanel(skills),
+    _assert_renders(skills_mod.SkillsPanel(skills),
                     f"{HOSTILE_TAG} skill", "dev[ops]")
 
     hud_state = HUDState(config=ConfigState(model="m", provider="anthropic",
                                             toolsets=["term[inal]"], backend="local"))
-    _assert_renders(overview_mod, lambda: overview_mod.OverviewPanel(hud_state),
+    _assert_renders(overview_mod.OverviewPanel(hud_state),
                     "term[inal]")
 
     profiles = ProfilesState(profiles=[
         ProfileInfo(name="default", is_default=True, provider="anthropic",
                     soul_summary=f"I guard {HOSTILE_CLOSE} and {HOSTILE_TAG} dreams"),
     ])
-    _assert_renders(profiles_mod, lambda: profiles_mod.ProfilesPanel(profiles),
+    _assert_renders(profiles_mod.ProfilesPanel(profiles),
                     HOSTILE_CLOSE, f"{HOSTILE_TAG} dreams")
