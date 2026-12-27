@@ -88,7 +88,7 @@ hermes-hud --help       # Show all options
 | `1`-`9` | Switch tabs |
 | `j` / `k` | Scroll down / up |
 | `g` / `G` | Jump to top / bottom |
-| `r` | Refresh data |
+| `r` | Refresh the visible tab (the others refresh when next viewed) |
 | `q` | Quit |
 
 ---

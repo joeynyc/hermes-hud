@@ -6,23 +6,31 @@ from __future__ import annotations
 import asyncio
 import os
 import threading
+from collections.abc import Callable
 from concurrent.futures import Future
+from datetime import datetime
 from functools import partial
 
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import VerticalScroll
 from textual.theme import Theme
+from textual.widget import Widget
 from textual.widgets import Footer, Header, Static, TabbedContent, TabPane
 
 from .cli import main
 from .collect import collect_all
+from .collectors.config import collect_config
 from .collectors.memory import collect_memory
+from .collectors.sessions import collect_sessions
+from .collectors.skills import collect_skills
 from .collectors.cron import collect_cron, CronState
 from .collectors.projects import collect_projects, ProjectsState
 from .collectors.health import collect_health, HealthState
 from .collectors.corrections import collect_corrections, CorrectionsState
-from .models import HUDState, PatternsState, ProfilesState
+from .models import (
+    ConfigState, HUDState, MemoryState, PatternsState, ProfilesState, SessionsState, SkillsState,
+)
 from .widgets.overview import OverviewPanel
 from .widgets.memory_panel import MemoryPanel
 from .widgets.skills_panel import SkillsPanel
@@ -257,10 +265,10 @@ class HermesHUD(App):
 
     def __init__(self):
         super().__init__()
-        self.state: HUDState | None = None
-        self._booted = False
-        self._load_lock = asyncio.Lock()
-        self._latest_load = 0
+        # Tabs to load when next viewed. The overview loads itself at boot.
+        self._stale = {tab_id for tab_id, _label, _key in TAB_DEFS} - {"overview"}
+        self._loading: set[str] = set()
+        self._refreshing = False
         for theme in HERMES_THEMES:
             self.register_theme(theme)
         self.theme = DEFAULT_THEME
@@ -278,30 +286,28 @@ class HermesHUD(App):
         animate = not os.environ.get("HERMES_HUD_NOBOOT")
         overview_scroll = self.query_one("#overview-scroll", VerticalScroll)
         overview_scroll.mount(OverviewNeofetch(animate=animate))
-        self._booted = False
 
     def on_tabbed_content_tab_activated(self, event: TabbedContent.TabActivated) -> None:
-        """Lazy-load tab data when first switching away from overview."""
-        if not self._booted and event.pane.id != "tab-overview":
-            self._booted = True
-            self.run_worker(self._load_data)
+        """Load a tab when it is first viewed, or first viewed after a refresh."""
+        self._load_visible_tab()
 
     def _status_line(self) -> Static:
         """Create the common status line widget."""
         return Static(
-            f"  [dim]Last refreshed: {self.state.collected_at:%H:%M:%S} │ "
+            f"  [dim]Last refreshed: {datetime.now():%H:%M:%S} │ "
             f"[bold]r[/bold] refresh │ [bold]q[/bold] quit │ "
             f"[bold]1-8[/bold] switch tabs │ [bold]j/k[/bold] scroll[/dim]",
             classes="status-line",
         )
 
-    def _populate_tab(self, tab_id: str, widgets: list) -> None:
+    def _populate_tab(self, tab_id: str, widgets: list[Widget]) -> None:
         """Clear and mount widgets into a tab's scroll container."""
         scroll = self.query_one(f"#{tab_id}-scroll", VerticalScroll)
         scroll.remove_children()
         for w in widgets:
             scroll.mount(w)
-        scroll.mount(self._status_line())
+        if tab_id != "overview":
+            scroll.mount(self._status_line())
 
     def _collect_safe(self, future, default, label: str):
         """Unwrap a collector future, falling back to an empty default on failure.
@@ -318,95 +324,102 @@ class HermesHUD(App):
             )
             return default
 
-    async def _load_data(self, refresh_overview: bool = False) -> None:
-        """Collect all data off the event loop, then rebuild the dashboard tabs.
+    def _load_visible_tab(self) -> None:
+        """Load the visible tab in the background, unless it is up to date."""
+        tab_id = self._active_tab()
+        if tab_id in self._stale and tab_id not in self._loading:
+            self._loading.add(tab_id)
+            self.run_worker(partial(self._load_tab, tab_id))
 
-        Loads run one at a time. A request that is still waiting when a newer
-        one arrives is dropped: the newer one collects fresher data.
+    async def _load_tab(self, tab_id: str) -> None:
+        """Collect a tab's data off the event loop, then rebuild the tab.
+
+        Each tab has at most one load running. A refresh during a load marks
+        the tab stale again, so it loads once more, however many there were.
         """
-        self._latest_load += 1
-        load = self._latest_load
-        async with self._load_lock:
-            if load != self._latest_load:
-                return
-            futures = [_start(collect) for collect in (
-                collect_all,
-                collect_memory,
-                collect_cron,
-                collect_projects,
-                collect_health,
-                collect_corrections,
-                collect_agents,
-                collect_profiles,
-                collect_patterns,
-            )]
-            await asyncio.gather(*map(asyncio.wrap_future, futures), return_exceptions=True)
-            self._show_data(futures, refresh_overview)
+        while tab_id in self._stale and tab_id == self._active_tab():
+            self._stale.remove(tab_id)
+            sources, build = self._tab_content(tab_id)
+            futures = {label: _start(collect) for label, (collect, _empty) in sources.items()}
+            await asyncio.gather(*map(asyncio.wrap_future, futures.values()), return_exceptions=True)
+            self._populate_tab(tab_id, build({
+                label: self._collect_safe(futures[label], empty, label)
+                for label, (_collect, empty) in sources.items()
+            }))
+            if self._refreshing and tab_id not in self._stale:
+                self._refreshing = False
+                self.notify("Data refreshed!", severity="information")
+        self._loading.remove(tab_id)
 
-    def _show_data(self, futures: list[Future], refresh_overview: bool) -> None:
-        """Rebuild the dashboard tabs, and the overview on refresh."""
-        (f_state, f_memory, f_cron, f_projects, f_health, f_corrections,
-         f_agents, f_profiles, f_patterns) = futures
+    def _tab_content(self, tab_id: str) -> tuple[dict[str, tuple], Callable[[dict], list[Widget]]]:
+        """Return what a tab collects and how to build its widgets from that.
 
-        self.state = self._collect_safe(f_state, HUDState(), "dashboard")
-        cron = self._collect_safe(f_cron, CronState(), "cron")
-        projects = self._collect_safe(f_projects, ProjectsState(), "projects")
-        health = self._collect_safe(f_health, HealthState(), "health")
-        corrections = self._collect_safe(f_corrections, CorrectionsState(), "corrections")
-        agents = self._collect_safe(f_agents, AgentsState(), "agents")
-        profiles = self._collect_safe(f_profiles, ProfilesState(), "profiles")
-        patterns = self._collect_safe(f_patterns, PatternsState(), "patterns")
-
-        self._populate_tab("dashboard", [
-            OverviewPanel(self.state),
-            DiffPanel(),
-            MemoryPanel(self.state.memory, self.state.user),
-            SkillsPanel(self.state.skills),
-            SessionsPanel(self.state.sessions),
-            TimelinePanel(self.state.timeline),
-        ])
-        self._populate_tab("cron", [CronPanel(cron)])
-        self._populate_tab("projects", [ProjectsPanel(projects)])
-        self._populate_tab("health", [HealthPanel(health)])
-        self._populate_tab("corrections", [CorrectionsPanel(corrections)])
-        self._populate_tab("agents", [AgentsPanel(agents, cron)])
-        self._populate_tab("profiles", [ProfilesPanel(profiles)])
-        self._populate_tab("patterns", [PatternsPanel(patterns)])
-
-        if refresh_overview:
-            data = None  # without dashboard data the overview collects its own
-            if not (f_state.exception() or f_memory.exception()):
-                # f_memory, not self.state: the overview uses the default memory limits
-                data = {
-                    "config": self.state.config,
-                    "memory": f_memory.result(),
-                    "skills": self.state.skills,
-                    "sessions": self.state.sessions,
-                    "health": health,
-                    "projects": projects,
-                    "cron": cron,
-                    "corrections": corrections,
-                }
-            overview_scroll = self.query_one("#overview-scroll", VerticalScroll)
-            overview_scroll.remove_children()
-            overview_scroll.mount(OverviewNeofetch(animate=False, data=data))
-            self.notify("Data refreshed!", severity="information")
+        The first item maps a label to (collector, result to use if it fails),
+        the second takes the results by label.
+        """
+        match tab_id:
+            case "overview":
+                return {
+                    "config": (collect_config, ConfigState()),
+                    "memory": (collect_memory, (MemoryState(), MemoryState())),
+                    "skills": (collect_skills, SkillsState()),
+                    "sessions": (collect_sessions, SessionsState()),
+                    "health": (collect_health, HealthState()),
+                    "projects": (collect_projects, ProjectsState()),
+                    "cron": (collect_cron, CronState()),
+                    "corrections": (collect_corrections, CorrectionsState()),
+                }, lambda data: [OverviewNeofetch(animate=False, data=data)]
+            case "dashboard":
+                return {"dashboard": (collect_all, HUDState())}, lambda data: [
+                    OverviewPanel(data["dashboard"]),
+                    DiffPanel(),
+                    MemoryPanel(data["dashboard"].memory, data["dashboard"].user),
+                    SkillsPanel(data["dashboard"].skills),
+                    SessionsPanel(data["dashboard"].sessions),
+                    TimelinePanel(data["dashboard"].timeline),
+                ]
+            case "cron":
+                return {"cron": (collect_cron, CronState())}, lambda data: [CronPanel(data["cron"])]
+            case "projects":
+                return {"projects": (collect_projects, ProjectsState())}, lambda data: [
+                    ProjectsPanel(data["projects"])]
+            case "health":
+                return {"health": (collect_health, HealthState())}, lambda data: [
+                    HealthPanel(data["health"])]
+            case "corrections":
+                return {"corrections": (collect_corrections, CorrectionsState())}, lambda data: [
+                    CorrectionsPanel(data["corrections"])]
+            case "agents":
+                return {
+                    "agents": (collect_agents, AgentsState()),
+                    "cron": (collect_cron, CronState()),
+                }, lambda data: [AgentsPanel(data["agents"], data["cron"])]
+            case "profiles":
+                return {"profiles": (collect_profiles, ProfilesState())}, lambda data: [
+                    ProfilesPanel(data["profiles"])]
+            case "patterns":
+                return {"patterns": (collect_patterns, PatternsState())}, lambda data: [
+                    PatternsPanel(data["patterns"])]
+        raise ValueError(f"unknown tab: {tab_id}")
 
     def action_refresh(self) -> None:
-        """Reload all data including overview."""
+        """Reload the visible tab; the others reload when next viewed."""
         self.notify("Refreshing data...")
-        self._booted = True
-        self.run_worker(partial(self._load_data, refresh_overview=True))
+        self._refreshing = True
+        self._stale.update(tab_id for tab_id, _label, _key in TAB_DEFS)
+        self._load_visible_tab()
 
     def action_switch_tab(self, tab_id: str) -> None:
         """Switch to a tab by its ID."""
         self.query_one("#tabs", TabbedContent).active = f"tab-{tab_id}"
 
+    def _active_tab(self) -> str:
+        """Return the ID of the visible tab."""
+        return self.query_one("#tabs", TabbedContent).active.removeprefix("tab-")
+
     def _active_scroll(self) -> VerticalScroll:
         """Return the scroll container for the active tab."""
-        tabs = self.query_one("#tabs", TabbedContent)
-        scroll_id = f"#{tabs.active.removeprefix('tab-')}-scroll"
-        return self.query_one(scroll_id, VerticalScroll)
+        return self.query_one(f"#{self._active_tab()}-scroll", VerticalScroll)
 
     def action_scroll_down(self) -> None:
         self._active_scroll().scroll_down(animate=False)

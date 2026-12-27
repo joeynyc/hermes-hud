@@ -1,6 +1,6 @@
 """Regression tests for the medium-severity audit fixes.
 
-4. _load_data must survive a collector failure (empty panel, not app crash).
+4. Loading a tab must survive a collector failure (empty panel, not app crash).
 5. collect_cron must tolerate alternate jobs.json shapes (bare list,
    null repeat/schedule/skills/string fields).
 6. collect_config must normalize null/string toolsets and null sections
@@ -37,7 +37,7 @@ def test_load_data_survives_collector_failure(env_override, monkeypatch):
     async def run():
         app = hud_mod.HermesHUD()
         async with app.run_test(size=(100, 30)) as pilot:
-            await pilot.press("2")  # triggers _load_data
+            await pilot.press("3", "5")  # cron and health
             await app.workers.wait_for_complete()
             await pilot.pause()
             assert app.is_running, "a failing collector must not crash the app"
@@ -388,9 +388,10 @@ def test_iso_activity_is_rendered_in_textual_panels(fake_hermes_home, env_overri
     async def run():
         app = HermesHUD()
         async with app.run_test(size=(160, 48)) as pilot:
-            await pilot.press("2")
-            await app.workers.wait_for_complete()
-            await pilot.pause()
+            for key in "29":  # the sessions panel is on the dashboard
+                await pilot.press(key)
+                await app.workers.wait_for_complete()
+                await pilot.pause()
             session_panel = app.query_one(SessionsPanel)
             patterns_panel = app.query_one(PatternsPanel)
             session_text = "\n".join(
