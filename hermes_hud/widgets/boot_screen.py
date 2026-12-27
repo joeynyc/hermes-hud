@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import threading
 
 from textual.app import ComposeResult
 from textual.containers import Vertical
@@ -150,11 +151,13 @@ class OverviewNeofetch(Widget):
     }
     """
 
-    def __init__(self, animate: bool = True, data: tuple | None = None, **kwargs):
+    def __init__(self, animate: bool = True, data: dict | None = None, **kwargs):
         super().__init__(**kwargs)
         self._animate = animate
         self._data = data
         self._container = None
+        self._pending: list[Static] = []
+        self._line_count = 0
 
     def compose(self) -> ComposeResult:
         yield Vertical(id="neo-container")
@@ -168,7 +171,8 @@ class OverviewNeofetch(Widget):
 
     async def _add(self, text: str, delay: float = 0.04, css_class: str = "neo-line"):
         """Add a line with optional animation delay."""
-        self._container.mount(Static(text, classes=css_class))
+        self._pending.append(Static(text, classes=css_class))
+        self._line_count += 1
         # Scroll the parent VerticalScroll to follow new content
         try:
             scroll = self.ancestors_with_type(
@@ -177,14 +181,23 @@ class OverviewNeofetch(Widget):
             scroll.scroll_end(animate=False)
         except (StopIteration, Exception):
             pass
-        if delay > 0:
+        # Every line is one row high and the view stays at the top, so a line
+        # past the terminal height is off-screen: don't animate it.
+        if delay > 0 and self._line_count <= self.app.size.height:
+            self._flush()
             await asyncio.sleep(delay)
+
+    def _flush(self) -> None:
+        """Mount all queued lines in one batch."""
+        if self._pending:
+            self._container.mount_all(self._pending)
+            self._pending = []
 
     async def _spacer(self, delay: float = 0.02):
         await self._add("", delay, "neo-spacer")
 
-    def _collect_data(self):
-        """Collect all data from collectors.
+    def _collect_data(self) -> dict[str, asyncio.Future]:
+        """Start collecting in the background; return a future per section.
 
         Each collector is guarded individually — one corrupt data source
         renders as an empty section instead of crashing the boot screen.
@@ -205,32 +218,64 @@ class OverviewNeofetch(Widget):
             except Exception:
                 return default
 
-        config = safe(collect_config, ConfigState())
-        memory, user = safe(collect_memory, (MemoryState(), MemoryState()))
-        skills = safe(collect_skills, SkillsState())
-        sessions = safe(collect_sessions, SessionsState())
-        health = safe(collect_health, HealthState())
-        projects = safe(collect_projects, ProjectsState())
-        cron = safe(collect_cron, CronState())
-        corrections = safe(collect_corrections, CorrectionsState())
+        # In the order the page needs them
+        collectors = {
+            "config": (collect_config, ConfigState()),
+            "sessions": (collect_sessions, SessionsState()),
+            "skills": (collect_skills, SkillsState()),
+            "memory": (collect_memory, (MemoryState(), MemoryState())),
+            "corrections": (collect_corrections, CorrectionsState()),
+            "projects": (collect_projects, ProjectsState()),
+            "cron": (collect_cron, CronState()),
+        }
+        loop = asyncio.get_running_loop()
+        render_task = asyncio.current_task()
+        data = {name: loop.create_future() for name in collectors}
 
-        return config, memory, user, skills, sessions, health, projects, cron, corrections
+        def deliver(name, result):
+            if not data[name].done():  # cancelled along with the render task
+                data[name].set_result(result)
+
+        def collect():
+            for name, (fn, default) in collectors.items():
+                if render_task.done():  # the overview is gone
+                    return
+                result = safe(fn, default)
+                try:
+                    loop.call_soon_threadsafe(deliver, name, result)
+                except RuntimeError:  # the app has quit and closed its loop
+                    return
+
+        # Not in the thread: pgrep -f also matches another pgrep running at the
+        # same time, so this must not overlap with the dashboard's checks.
+        data["health"] = loop.create_future()
+        data["health"].set_result(safe(collect_health, HealthState()))
+
+        # Collectors only read, so quitting doesn't have to wait for them: daemon.
+        threading.Thread(target=collect, name="overview-collect", daemon=True).start()
+        return data
 
     async def _instant_render(self):
         """Render everything instantly (for refresh)."""
         self._animate = False
-        config, memory, user, skills, sessions, health, projects, cron, corrections = self._data or self._collect_data()
-        await self._render_neofetch(config, memory, user, skills, sessions, health, projects, cron, corrections, delay=0)
+        await self._render_neofetch(self._data or self._collect_data(), delay=0)
 
     async def _boot_sequence(self):
         """Animated boot — data loads progressively with delays."""
-        config, memory, user, skills, sessions, health, projects, cron, corrections = self._collect_data()
-        await self._render_neofetch(config, memory, user, skills, sessions, health, projects, cron, corrections, delay=1.0)
+        await self._render_neofetch(self._collect_data(), delay=1.0)
 
-    async def _render_neofetch(self, config, memory, user, skills, sessions, health, projects, cron, corrections, delay=1.0):
+    async def _render_neofetch(self, data: dict[str, asyncio.Future], delay=1.0):
         """Render all neofetch content. delay=1.0 for animation, delay=0 for instant."""
         add = self._add
         spacer = self._spacer
+
+        async def get(name):
+            if self._data:
+                return self._data[name]
+            # Show what is ready before waiting for more
+            if not data[name].done():
+                self._flush()
+            return await data[name]
 
         # Scale delays
         def d(base):
@@ -264,6 +309,9 @@ class OverviewNeofetch(Widget):
         await add(f"  [{SOFT}]I think, therefore I process.[/{SOFT}]", d(0.3))
         await spacer(d(0.02))
 
+        config = await get("config")
+        sessions = await get("sessions")
+        health = await get("health")
         dr = sessions.date_range
         days = (dr[1] - dr[0]).days + 1 if dr[0] else 0
 
@@ -301,6 +349,7 @@ class OverviewNeofetch(Widget):
         await add(f"  [{B5}]  ◉[/{B5}] [{SOFT}]{sessions.total_messages:,}[/{SOFT}] [{GREY}]messages exchanged[/{GREY}]", d(0.04))
         await add(f"  [{B5}]  ◉[/{B5}] [{SOFT}]{sessions.total_tool_calls:,}[/{SOFT}] [{GREY}]actions taken[/{GREY}]", d(0.04))
 
+        skills = await get("skills")
         cat_counts = skills.category_counts()
         top_cats = sorted(cat_counts.items(), key=lambda x: -x[1])[:4]
         cat_str = ", ".join(f"{_esc(c)}:{n}" for c, n in top_cats)
@@ -312,12 +361,14 @@ class OverviewNeofetch(Widget):
         await spacer(d(0.02))
 
         # ── What I remember ──
+        memory, user = await get("memory")
         await add(f"  [{B7}]What I remember:[/{B7}]", d(0.06))
         await spacer(d(0.01))
 
         await add(f"  [{B5}]  memory   [/{B5}]\\[{_raw_bar_rich(memory.capacity_pct)}] [{SOFT}]{memory.capacity_pct:.0f}%[/{SOFT}] [{GREY}]{memory.entry_count} entries[/{GREY}]", d(0.04))
         await add(f"  [{B5}]  user     [/{B5}]\\[{_raw_bar_rich(user.capacity_pct)}] [{SOFT}]{user.capacity_pct:.0f}%[/{SOFT}] [{GREY}]{user.entry_count} entries[/{GREY}]", d(0.04))
 
+        corrections = await get("corrections")
         if corrections.total > 0:
             await spacer(d(0.01))
             sev = corrections.by_severity()
@@ -364,6 +415,7 @@ class OverviewNeofetch(Widget):
             await spacer(d(0.02))
 
         # ── What I'm working on ──
+        projects = await get("projects")
         active = [p for p in projects.projects if p.is_git and p.activity_level == "active"]
         if active:
             await add(f"  [{B7}]What I'm working on:[/{B7}]", d(0.06))
@@ -376,6 +428,7 @@ class OverviewNeofetch(Widget):
             await spacer(d(0.02))
 
         # ── What runs while you sleep ──
+        cron = await get("cron")
         if cron.total > 0:
             await add(f"  [{B7}]What runs while you sleep:[/{B7}]", d(0.06))
             await spacer(d(0.01))
@@ -444,6 +497,7 @@ class OverviewNeofetch(Widget):
         await add(f"  [{B3}]  ☤ hermes — artificial intelligence, genuine memory[/{B3}]", d(0.04))
         await add(f"  {_synapse_line_rich()}", d(0.02))
         await spacer(0)
+        self._flush()
 
         # Force layout recalc so scroll_end reaches the true bottom
         self._container.refresh(layout=True)

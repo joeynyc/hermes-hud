@@ -377,10 +377,16 @@ class HermesHUD(App):
             data = None  # without dashboard data the overview collects its own
             if not (f_state.exception() or f_memory.exception()):
                 # f_memory, not self.state: the overview uses the default memory limits
-                data = (
-                    self.state.config, *f_memory.result(), self.state.skills,
-                    self.state.sessions, health, projects, cron, corrections,
-                )
+                data = {
+                    "config": self.state.config,
+                    "memory": f_memory.result(),
+                    "skills": self.state.skills,
+                    "sessions": self.state.sessions,
+                    "health": health,
+                    "projects": projects,
+                    "cron": cron,
+                    "corrections": corrections,
+                }
             overview_scroll = self.query_one("#overview-scroll", VerticalScroll)
             overview_scroll.remove_children()
             overview_scroll.mount(OverviewNeofetch(animate=False, data=data))

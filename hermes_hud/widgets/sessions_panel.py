@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-from textual.app import ComposeResult
-from textual.widgets import Static
+from collections.abc import Iterator
 
 from ..models import SessionsState
-from . import escape_markup as _esc
+from . import RowsPanel, escape_markup as _esc
 
 
-class SessionsPanel(Static):
+class SessionsPanel(RowsPanel):
     """Panel showing session activity and tool usage."""
 
     DEFAULT_CSS = """
@@ -24,19 +23,19 @@ class SessionsPanel(Static):
         super().__init__(**kwargs)
         self.sessions = sessions
 
-    def compose(self) -> ComposeResult:
-        yield Static("[bold]▣ SESSION ACTIVITY[/bold]")
-        yield Static("")
+    def rows(self) -> Iterator[str]:
+        yield "[bold]▣ SESSION ACTIVITY[/bold]"
+        yield ""
 
         # Platform breakdown
         sources = self.sessions.by_source()
         source_str = " │ ".join(f"{_esc(k)}: [bold]{v}[/bold]" for k, v in sorted(sources.items(), key=lambda x: -x[1]))
-        yield Static(f"  Platforms: {source_str}")
-        yield Static(f"  Total tokens: [bold]{self.sessions.total_tokens:,}[/bold]")
-        yield Static("")
+        yield f"  Platforms: {source_str}"
+        yield f"  Total tokens: [bold]{self.sessions.total_tokens:,}[/bold]"
+        yield ""
 
         # Daily activity sparkline
-        yield Static("  [bold underline]Daily Activity[/bold underline]")
+        yield "  [bold underline]Daily Activity[/bold underline]"
         if self.sessions.daily_stats:
             max_msgs = max(d.messages for d in self.sessions.daily_stats)
             for ds in self.sessions.daily_stats:
@@ -49,31 +48,31 @@ class SessionsPanel(Static):
                     color = "yellow"
                 else:
                     color = "dim"
-                yield Static(
+                yield (
                     f"  {ds.date} [{color}]{bar}[/{color}] "
                     f"{ds.messages} msgs / {ds.tool_calls} tools"
                 )
 
-        yield Static("")
+        yield ""
 
         # Recent sessions
-        yield Static("  [bold underline]Recent Sessions[/bold underline]")
+        yield "  [bold underline]Recent Sessions[/bold underline]"
         for s in self.sessions.sessions[:8]:
             title = _esc((s.title or "Untitled")[:50])
-            yield Static(
+            yield (
                 f"  {s.started_at:%m-%d %H:%M} │ "
                 f"[bold]{title}[/bold] "
                 f"[dim]({s.message_count} msgs, {s.tool_call_count} tools, {_esc(s.source)})[/dim]"
             )
 
-        yield Static("")
+        yield ""
 
         # Top tools
         if self.sessions.tool_usage:
-            yield Static("  [bold underline]Top Tools Used[/bold underline]")
+            yield "  [bold underline]Top Tools Used[/bold underline]"
             top_tools = sorted(self.sessions.tool_usage.items(), key=lambda x: -x[1])[:10]
             max_usage = top_tools[0][1] if top_tools else 1
             for tool, count in top_tools:
                 bar_len = int(count / max_usage * 20)
                 bar = "▓" * bar_len
-                yield Static(f"  {_esc(tool):<20} [magenta]{bar}[/magenta] {count}")
+                yield f"  {_esc(tool):<20} [magenta]{bar}[/magenta] {count}"

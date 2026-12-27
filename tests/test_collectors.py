@@ -1,5 +1,9 @@
 """Test that every collector runs against fake data and returns valid types."""
 
+import os
+import subprocess
+import threading
+
 import pytest
 from hermes_hud.models import MemoryState, SkillsState, SessionsState, ConfigState
 
@@ -171,6 +175,42 @@ class TestProjectsCollector:
         projects = collect_projects()
         repo = next(p for p in projects.projects if p.name == "test-project")
         assert repo.is_git is True
+
+    def test_scan_leaves_git_index_alone(self, tmp_path):
+        """Writing the index takes .git/index.lock, which breaks the user's own commit."""
+        from hermes_hud.collectors.projects import collect_projects
+
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        (repo / "a.py").write_text("print('hello')\n")
+        for args in (["init", "-q"], ["add", "a.py"]):
+            subprocess.run(["git", "-C", str(repo), *args], check=True)
+        # Same content, new mtime: a plain `git status` saves a refreshed index
+        os.utime(repo / "a.py", (1_000_000_000, 1_000_000_000))
+        before = (repo / ".git" / "index").read_bytes()
+
+        project = collect_projects(str(tmp_path)).projects[0]
+        assert project.dirty_files == 1  # staged, never committed
+        assert (repo / ".git" / "index").read_bytes() == before
+
+    def test_slow_project_neither_blocks_nor_reorders_others(self, tmp_path, monkeypatch):
+        from hermes_hud.collectors import projects
+
+        for name in ("a", "b", "c"):
+            (tmp_path / name / ".git").mkdir(parents=True)
+        last_done = threading.Event()
+
+        def run_git(repo_path, args):
+            if repo_path.endswith("a"):
+                assert last_done.wait(timeout=10), "projects are scanned one after another"
+            elif repo_path.endswith("c") and "rev-list" in args:
+                last_done.set()
+            return ""
+
+        monkeypatch.setattr(projects, "_run_git", run_git)
+        monkeypatch.setattr(projects.os, "cpu_count", lambda: 1)  # smallest machine
+        state = projects.collect_projects(str(tmp_path))
+        assert [p.name for p in state.projects] == ["a", "b", "c"]
 
 
 class TestHealthCollector:

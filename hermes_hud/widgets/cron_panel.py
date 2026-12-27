@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-from textual.app import ComposeResult
-from textual.widgets import Static
+from collections.abc import Iterator
 
 from ..collectors.cron import CronJob, CronState
-from . import escape_markup as _esc
+from . import RowsPanel, escape_markup as _esc
 
 
 def _format_time(iso_str: str | None) -> str:
@@ -36,7 +35,7 @@ def _state_style(job: CronJob) -> tuple[str, str]:
     return "dim", "·"
 
 
-class CronPanel(Static):
+class CronPanel(RowsPanel):
     """Panel showing all cron jobs and their status."""
 
     DEFAULT_CSS = """
@@ -50,39 +49,39 @@ class CronPanel(Static):
         super().__init__(**kwargs)
         self.cron = cron
 
-    def compose(self) -> ComposeResult:
-        yield Static("[bold]⏱ AUTONOMOUS JOBS[/bold]")
-        yield Static("")
+    def rows(self) -> Iterator[str]:
+        yield "[bold]⏱ AUTONOMOUS JOBS[/bold]"
+        yield ""
 
         if not self.cron.jobs:
-            yield Static("  [dim]No cron jobs configured.[/dim]")
+            yield "  [dim]No cron jobs configured.[/dim]"
             return
 
         # Summary
-        yield Static(
+        yield (
             f"  [bold]{self.cron.total}[/bold] total │ "
             f"[green]{self.cron.active} active[/green] │ "
             f"[yellow]{self.cron.paused} paused[/yellow]"
             + (f" │ [red bold]errors detected[/red bold]" if self.cron.has_errors else "")
         )
         if self.cron.updated_at:
-            yield Static(f"  [dim]Last updated: {_format_time(self.cron.updated_at)}[/dim]")
-        yield Static("")
+            yield f"  [dim]Last updated: {_format_time(self.cron.updated_at)}[/dim]"
+        yield ""
 
         # Job list
         for job in self.cron.jobs:
             style, icon = _state_style(job)
 
-            yield Static(f"  [{style}]{'─' * 70}[/{style}]")
-            yield Static(
+            yield f"  [{style}]{'─' * 70}[/{style}]"
+            yield (
                 f"  [{style}]{icon} {_esc(job.name)}[/{style}]"
                 f"  [dim]({_esc(job.id)})[/dim]"
             )
-            yield Static("")
+            yield ""
 
             # Schedule and delivery
             repeat_str = "forever" if job.repeat_total is None else f"{job.repeat_completed}/{job.repeat_total}"
-            yield Static(
+            yield (
                 f"    Schedule:  [bold]{_esc(job.schedule_display)}[/bold] │ "
                 f"Repeat: {repeat_str} │ "
                 f"Deliver: {_esc(job.deliver)}"
@@ -91,37 +90,37 @@ class CronPanel(Static):
             # Model/provider override
             if job.model or job.provider:
                 model_str = f"{job.provider or 'default'}/{job.model or 'default'}"
-                yield Static(f"    Model:     {_esc(model_str)}")
+                yield f"    Model:     {_esc(model_str)}"
 
             # Skills
             if job.skills:
-                yield Static(f"    Skills:    {_esc(', '.join(job.skills))}")
+                yield f"    Skills:    {_esc(', '.join(job.skills))}"
 
             # Timing
-            yield Static(
+            yield (
                 f"    Created:   {_format_time(job.created_at)}"
             )
-            yield Static(
+            yield (
                 f"    Next run:  [bold cyan]{_format_time(job.next_run_at)}[/bold cyan]"
             )
             if job.last_run_at:
                 status_style = "green" if job.last_status == "success" else "red"
-                yield Static(
+                yield (
                     f"    Last run:  {_format_time(job.last_run_at)} "
                     f"[{status_style}]({_esc(job.last_status or 'unknown')})[/{status_style}]"
                 )
             else:
-                yield Static(f"    Last run:  [dim]not yet run[/dim]")
+                yield f"    Last run:  [dim]not yet run[/dim]"
 
             # Error
             if job.last_error:
-                yield Static(f"    [red bold]Error: {_esc(job.last_error)}[/red bold]")
+                yield f"    [red bold]Error: {_esc(job.last_error)}[/red bold]"
 
             prompt_preview = (job.prompt[:120] + "...") if len(job.prompt) > 120 else job.prompt
-            yield Static(f"    Prompt:    [dim]{_esc(prompt_preview)}[/dim]")
+            yield f"    Prompt:    [dim]{_esc(prompt_preview)}[/dim]"
 
             # Paused reason
             if job.paused_reason:
-                yield Static(f"    [yellow]Paused: {_esc(job.paused_reason)}[/yellow]")
+                yield f"    [yellow]Paused: {_esc(job.paused_reason)}[/yellow]"
 
-            yield Static("")
+            yield ""

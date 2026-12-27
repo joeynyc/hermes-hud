@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 from rich.markup import escape
-from textual.app import ComposeResult
-from textual.widgets import Static
 
 from ..models import PatternsState
+from . import RowsPanel
 
 _SPARKLINE_BLOCKS = " ▁▂▃▄▅▆▇█"
 
 
-class PatternsPanel(Static):
+class PatternsPanel(RowsPanel):
     """Panel showing prompt pattern analytics."""
 
     DEFAULT_CSS = """
@@ -25,33 +26,33 @@ class PatternsPanel(Static):
         super().__init__(**kwargs)
         self.patterns = patterns
 
-    def compose(self) -> ComposeResult:
+    def rows(self) -> Iterator[str]:
         p = self.patterns
 
-        yield Static("[bold]◈ PROMPT PATTERNS[/bold]")
-        yield Static(
+        yield "[bold]◈ PROMPT PATTERNS[/bold]"
+        yield (
             f"  Analyzed: [bold]{p.total_user_messages:,}[/bold] user messages "
             f"across [bold]{p.total_sessions}[/bold] sessions"
         )
-        yield Static("")
+        yield ""
 
-        yield Static("  [bold underline]What You Use The Agent For[/bold underline]")
+        yield "  [bold underline]What You Use The Agent For[/bold underline]"
         if p.clusters:
             max_count = p.clusters[0].count
             for c in p.clusters:
                 bar_len = int(c.count / max(max_count, 1) * 28)
                 bar = "█" * bar_len + "░" * (28 - bar_len)
                 pct = int(c.count / max(p.total_sessions, 1) * 100)
-                yield Static(
+                yield (
                     f"  [bold]{c.label:<12}[/bold] [cyan]{bar}[/cyan] "
                     f"{c.count} sessions ({pct}%)  "
                     f"[dim]avg {c.avg_messages:.0f} msgs, {c.avg_tool_calls:.0f} tools[/dim]"
                 )
         else:
-            yield Static("  [dim]No session data[/dim]")
-        yield Static("")
+            yield "  [dim]No session data[/dim]"
+        yield ""
 
-        yield Static("  [bold underline]When You Work[/bold underline]")
+        yield "  [bold underline]When You Work[/bold underline]"
         if p.hourly_activity:
             max_sessions = max(h.sessions for h in p.hourly_activity) or 1
             parts = []
@@ -64,36 +65,36 @@ class PatternsPanel(Static):
                     parts.append(f"[yellow]{h.hour:02d}{char}[/yellow]")
                 else:
                     parts.append(f"[dim]{h.hour:02d}{char}[/dim]")
-            yield Static("  " + "  ".join(parts[:12]))
-            yield Static("  " + "  ".join(parts[12:]))
+            yield "  " + "  ".join(parts[:12])
+            yield "  " + "  ".join(parts[12:])
             if p.peak_hour is not None:
                 peak = p.hourly_activity[p.peak_hour]
-                yield Static(
+                yield (
                     f"  Peak: [bold green]{p.peak_hour:02d}:00[/bold green] "
                     f"[dim]({peak.sessions} sessions)[/dim]"
                 )
-        yield Static("")
+        yield ""
 
-        yield Static("  [bold underline]Repeated Requests[/bold underline]")
+        yield "  [bold underline]Repeated Requests[/bold underline]"
         if p.repeated_prompts:
             for r in p.repeated_prompts:
                 text = escape(r.pattern[:70])
                 if r.could_be_skill:
-                    yield Static(
+                    yield (
                         f"  [bold yellow]⚡[/bold yellow] [italic]\"{text}\"[/italic] "
                         f"— [bold]{r.count}[/bold] times  "
                         f"[yellow dim](make this a skill?)[/yellow dim]"
                     )
                 else:
-                    yield Static(
+                    yield (
                         f"     [dim]\"{text}\"[/dim] "
                         f"— {r.count} times"
                     )
         else:
-            yield Static("  [dim]No repeated requests detected[/dim]")
-        yield Static("")
+            yield "  [dim]No repeated requests detected[/dim]"
+        yield ""
 
-        yield Static("  [bold underline]Common Tool Chains[/bold underline]")
+        yield "  [bold underline]Common Tool Chains[/bold underline]"
         if p.tool_workflows:
             max_wf = p.tool_workflows[0].count if p.tool_workflows else 1
             for wf in p.tool_workflows:
@@ -102,6 +103,6 @@ class PatternsPanel(Static):
                 )
                 bar_len = int(wf.count / max(max_wf, 1) * 16)
                 bar = "▓" * bar_len
-                yield Static(f"  {seq}   [magenta]{bar}[/magenta] {wf.count}")
+                yield f"  {seq}   [magenta]{bar}[/magenta] {wf.count}"
         else:
-            yield Static("  [dim]No tool sequences found[/dim]")
+            yield "  [dim]No tool sequences found[/dim]"

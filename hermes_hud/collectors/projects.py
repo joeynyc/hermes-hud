@@ -6,6 +6,7 @@ import os
 
 from .utils import default_projects_dir
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -113,6 +114,9 @@ def _run_git(repo_path: str, args: list[str]) -> str:
         result = subprocess.run(
             ["git", "-C", repo_path] + args,
             capture_output=True, text=True, timeout=5,
+            # Otherwise status takes .git/index.lock to save its refreshed index,
+            # making a commit the user runs at that moment fail
+            env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
         )
         return result.stdout.strip()
     except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
@@ -149,6 +153,60 @@ def _detect_languages(path: Path) -> list[str]:
     return sorted(langs)[:5]  # Cap at 5
 
 
+def _collect_project(item: Path) -> ProjectInfo:
+    """Collect one project directory."""
+    # Probing children of an unreadable directory raises PermissionError
+    # (pathlib only swallows ENOENT-class errors, not EACCES)
+    try:
+        is_git = (item / ".git").is_dir()
+        proj = ProjectInfo(
+            name=item.name,
+            path=str(item),
+            is_git=is_git,
+            has_readme=(item / "README.md").exists() or (item / "readme.md").exists(),
+            has_package_json=(item / "package.json").exists(),
+            has_requirements=(item / "requirements.txt").exists(),
+            has_pyproject=(item / "pyproject.toml").exists(),
+            languages=_detect_languages(item),
+        )
+    except OSError:
+        return ProjectInfo(name=item.name, path=str(item))
+
+    # Get directory mtime
+    try:
+        proj.last_modified = datetime.fromtimestamp(item.stat().st_mtime)
+    except OSError:
+        pass
+
+    if is_git:
+        # Branch
+        proj.branch = _run_git(str(item), ["branch", "--show-current"]) or "HEAD"
+
+        # Last commit
+        log_output = _run_git(str(item), ["log", "-1", "--format=%ar|%s|%ct"])
+        if log_output and "|" in log_output:
+            parts = log_output.split("|", 2)
+            proj.last_commit_ago = parts[0]
+            proj.last_commit_msg = parts[1] if len(parts) > 1 else None
+            try:
+                proj.last_commit_ts = float(parts[2]) if len(parts) > 2 else None
+            except ValueError:
+                pass
+
+        # Dirty files
+        status = _run_git(str(item), ["status", "--porcelain"])
+        proj.dirty_files = len([l for l in status.split("\n") if l.strip()]) if status else 0
+
+        # Total commits
+        count = _run_git(str(item), ["rev-list", "--count", "HEAD"])
+        try:
+            proj.total_commits = int(count)
+        except ValueError:
+            pass
+
+    return proj
+
+
 def collect_projects(projects_dir: str | None = None) -> ProjectsState:
     """Collect project data from the projects directory."""
     if projects_dir is None:
@@ -161,64 +219,12 @@ def collect_projects(projects_dir: str | None = None) -> ProjectsState:
         # Missing, not a directory, or unreadable
         return ProjectsState(projects_dir=projects_dir)
 
-    projects: list[ProjectInfo] = []
+    items = [item for item in entries if item.is_dir() and not item.name.startswith(".")]
 
-    for item in entries:
-        if not item.is_dir():
-            continue
-        if item.name.startswith("."):
-            continue
-
-        # Probing children of an unreadable directory raises PermissionError
-        # (pathlib only swallows ENOENT-class errors, not EACCES)
-        try:
-            is_git = (item / ".git").is_dir()
-            proj = ProjectInfo(
-                name=item.name,
-                path=str(item),
-                is_git=is_git,
-                has_readme=(item / "README.md").exists() or (item / "readme.md").exists(),
-                has_package_json=(item / "package.json").exists(),
-                has_requirements=(item / "requirements.txt").exists(),
-                has_pyproject=(item / "pyproject.toml").exists(),
-                languages=_detect_languages(item),
-            )
-        except OSError:
-            projects.append(ProjectInfo(name=item.name, path=str(item)))
-            continue
-
-        # Get directory mtime
-        try:
-            proj.last_modified = datetime.fromtimestamp(item.stat().st_mtime)
-        except OSError:
-            pass
-
-        if is_git:
-            # Branch
-            proj.branch = _run_git(str(item), ["branch", "--show-current"]) or "HEAD"
-
-            # Last commit
-            log_output = _run_git(str(item), ["log", "-1", "--format=%ar|%s|%ct"])
-            if log_output and "|" in log_output:
-                parts = log_output.split("|", 2)
-                proj.last_commit_ago = parts[0]
-                proj.last_commit_msg = parts[1] if len(parts) > 1 else None
-                try:
-                    proj.last_commit_ts = float(parts[2]) if len(parts) > 2 else None
-                except ValueError:
-                    pass
-
-            # Dirty files
-            status = _run_git(str(item), ["status", "--porcelain"])
-            proj.dirty_files = len([l for l in status.split("\n") if l.strip()]) if status else 0
-
-            # Total commits
-            count = _run_git(str(item), ["rev-list", "--count", "HEAD"])
-            try:
-                proj.total_commits = int(count)
-            except ValueError:
-                pass
-
-        projects.append(proj)
+    # Most of a scan is waiting for git, so even a one-core machine gains from
+    # four workers; more than eight are no faster on a big one
+    workers = max(4, min(8, os.cpu_count() or 1))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        projects = list(pool.map(_collect_project, items))
 
     return ProjectsState(projects=projects, projects_dir=projects_dir)
