@@ -4,6 +4,64 @@ All notable changes to Hermes HUD are documented here.
 
 ---
 
+## [0.6.0] — 2026-12-27
+
+Hermes HUD is much faster in this release, especially if you have a lot of history. It also fixes a long list of crashes and a few features that were quietly not working.
+
+### Upgrading
+
+Run the install step again after you pull. Without it the app still works, but quick commands such as `--help` stay slow.
+
+```bash
+cd hermes-hud
+git pull
+source venv/bin/activate
+pip install -e .
+```
+
+### Faster
+
+Measured against v0.5.0 on Linux, using a sample account with 3,000 sessions and about 177,000 messages:
+
+| | v0.5.0 | v0.6.0 |
+|---|---|---|
+| Refresh the Overview | 1.25 s | 0.28 s |
+| Refresh the Dashboard | 1.68 s | 0.22 s |
+| Refresh Cron Jobs | 1.42 s | 0.04 s |
+| Refresh Projects | 1.39 s | 0.10 s |
+| Open Patterns first | 0.82 s | 0.33 s |
+| `hermes-hud --help` | 0.15 s | 0.01 s |
+
+Small accounts are faster too. With 50 sessions, a refresh took about 0.3 seconds and now takes 0.1 or less.
+
+- Each tab loads only its own data, when you open it
+- You can keep switching tabs and scrolling while data loads
+- The overview appears right away and fills in as its data arrives
+- A refresh reads only new messages instead of your whole history
+- Model servers that do not answer are checked together, so several of them no longer add up to a long wait
+
+### What works differently
+
+- `r` refreshes the tab you are looking at. The other tabs refresh when you next open them, and show their old content for a moment until the new data arrives.
+- If an older message is edited in place, the change can take about five minutes to show up. New and deleted messages show on the next refresh.
+- The Corrections tab may show more than before, because corrections found in your sessions were being skipped.
+
+### Fixed
+
+- Square brackets in session titles, commit messages, cron prompts and other text could crash the app
+- A damaged or unexpected file now leaves one panel empty instead of crashing the app
+- `hermes-hud --snapshot` now saves the snapshot. Before, it did not write anything.
+- `hermes-hud --text` prints a readable summary
+- Corrections from your session history are collected again
+- Scanning your projects no longer locks their git index, which could make a commit fail if it ran at the same moment
+- Stopped services and agents are no longer sometimes shown as running
+- Sessions with text timestamps are counted on the right day and hour
+- The model name is read correctly from current Hermes data
+- Profiles that use a loopback address count as local
+- Profile settings with nested or multi-line values are read correctly, thanks to @iRonin (#16)
+
+---
+
 ## [0.5.0] — 2026-04-06
 
 ### Prompt Patterns Tab
