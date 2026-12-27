@@ -37,9 +37,16 @@ def test_snapshot_flag_persists(env_override, monkeypatch, tmp_path):
 # ── Fix 2: session corrections are mined ────────────────────────────────
 
 def test_session_corrections_mined(fake_hermes_home, monkeypatch):
-    # Insert a user message that matches a correction keyword.
+    # The fixture's messages table uses created_at; the collector queries
+    # timestamp — rebuild messages with the real column name and insert a
+    # user message that matches a correction keyword.
     db = f"{fake_hermes_home}/state.db"
     conn = sqlite3.connect(db)
+    conn.execute("DROP TABLE messages")
+    conn.execute(
+        "CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT,"
+        " role TEXT, content TEXT, tool_calls TEXT, timestamp REAL)"
+    )
     conn.execute(
         "INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?)",
         ("m-corr", "sess-0", "user",

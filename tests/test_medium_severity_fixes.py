@@ -197,6 +197,7 @@ def _replace_activity_sessions(hermes_home, sessions):
         )
     """)
     conn.execute("DELETE FROM messages")
+    conn.execute("ALTER TABLE messages ADD COLUMN timestamp REAL")
     conn.executemany(
         "INSERT INTO sessions (id, source, title, started_at, message_count)"
         " VALUES (?, 'cli', ?, ?, ?)",

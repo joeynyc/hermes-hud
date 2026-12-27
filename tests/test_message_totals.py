@@ -5,6 +5,7 @@ import os
 import shutil
 import sqlite3
 import threading
+import time
 
 import pytest
 
@@ -166,15 +167,46 @@ def test_failed_read_is_not_kept(home, monkeypatch):
     path, conn = home
     _collect(path)
     _append(conn)
-
-    def add_half(self, conn, rowid):
-        self._usage["read"] += 100
-        raise sqlite3.OperationalError("disk I/O error")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(message_totals.ToolCalls, "add_rows_after", add_half)
-        assert collect_sessions(str(path)).tool_usage == {}
+    conn.execute("ALTER TABLE messages RENAME TO away")
+    assert collect_sessions(str(path)).tool_usage == {}
+    conn.execute("ALTER TABLE away RENAME TO messages")
     assert _collect(path) == _first_read(path, monkeypatch)
+
+
+def test_refresh_leaves_earlier_result_alone(home):
+    path, conn = home
+    earlier = collect_sessions(str(path)).tool_usage
+    copy = dict(earlier)
+    _append(conn)
+    assert collect_sessions(str(path)).tool_usage != copy
+    assert earlier == copy
+
+
+def test_edit_of_older_message_shows_within_max_age(home, monkeypatch):
+    path, conn = home
+    _collect(path)
+    conn.execute("UPDATE messages SET tool_calls = ? WHERE id = 2", (_calls("edited"),))
+    conn.execute("UPDATE messages SET content = 'push back on that' WHERE id = 1")
+    conn.commit()
+    now = time.monotonic()
+    monkeypatch.setattr(message_totals.time, "monotonic", lambda: now)
+    now += message_totals.MAX_AGE - 60
+    _append(conn)
+    assert "edited" not in dict(_collect(path)[0])  # only the new rows were read
+    now += 60  # reading new rows must not extend the age
+    after = _collect(path)
+    assert dict(after[0])["edited"] == 1
+    assert after == _first_read(path, monkeypatch)
+
+
+def test_first_prompts_are_the_same_without_hermes_index(home):
+    path, conn = home
+    _add(conn, "a", 50, "deploy docker now")
+    _add(conn, "b", 50, "deploy docker now")
+    without = repr(collect_patterns(str(path)))
+    assert "deploy docker now" in without
+    conn.execute("CREATE INDEX idx_messages_session ON messages(session_id, timestamp)")
+    assert repr(collect_patterns(str(path))) == without
 
 
 def test_homes_do_not_mix(home, tmp_path, monkeypatch):

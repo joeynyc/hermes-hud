@@ -8,17 +8,33 @@ import sqlite3
 from pathlib import Path
 
 from ..models import DailyStats, SessionInfo, SessionsState
-from .message_totals import ToolCalls, read_totals
+from .message_totals import read_totals
 from .utils import default_hermes_dir, parse_timestamp, safe_get, timestamp_to_utc_day
 
 
 def _extract_tool_usage(db_path: str) -> dict[str, int]:
     """Extract tool usage counts from tool_calls JSON in messages."""
     try:
-        usage, _ = read_totals(ToolCalls, db_path)
-        return usage
+        return read_totals(_add_tool_usage, db_path, {})
     except Exception:
         return {}
+
+
+def _add_tool_usage(conn: sqlite3.Connection, rowid: int, usage: dict[str, int]) -> dict[str, int]:
+    usage = dict(usage)
+    for (tc_json,) in conn.execute(
+        "SELECT tool_calls FROM messages WHERE rowid > ? AND tool_calls IS NOT NULL AND tool_calls != ''", (rowid,)
+    ):
+        try:
+            calls = json.loads(tc_json)
+            if isinstance(calls, list):
+                for call in calls:
+                    fn = call.get("function", {})
+                    name = fn.get("name", "unknown")
+                    usage[name] = usage.get(name, 0) + 1
+        except (json.JSONDecodeError, TypeError, AttributeError):
+            pass
+    return usage
 
 
 def collect_sessions(hermes_dir: str | None = None) -> SessionsState:

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 
-from .message_totals import CORRECTION_WORDS, UserMessages, read_totals
+from .message_totals import read_totals
 from .utils import default_hermes_dir, safe_get
 import re
 import sqlite3
@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
+
+CORRECTION_WORDS = ("wrong", "incorrect", "verify", "actually", "not right", "not correct", "not true", "push back")
 
 
 @dataclass
@@ -91,6 +93,24 @@ def _extract_memory_corrections(hermes_dir: str) -> list[Correction]:
     return corrections
 
 
+def _add_correction_rowids(conn: sqlite3.Connection, rowid: int, rowids: list[int]) -> list[int]:
+    """Find the newest three user messages for each correction word in one pass."""
+    return [row[0] for row in conn.execute(f"""
+        SELECT rowid FROM (
+            SELECT m.rowid, ROW_NUMBER() OVER (
+                PARTITION BY words.column1 ORDER BY m.timestamp DESC, m.rowid
+            ) AS newest
+            FROM messages m
+            CROSS JOIN (VALUES {", ".join("(?)" for _ in CORRECTION_WORDS)}) words
+            CROSS JOIN sessions s
+            WHERE (m.rowid > ? OR m.rowid IN (SELECT value FROM json_each(?)))
+            AND m.role = 'user'
+            AND m.content LIKE '%' || words.column1 || '%'
+            AND s.id = m.session_id
+        ) WHERE newest <= 3
+    """, (*CORRECTION_WORDS, rowid, json.dumps(rowids)))]
+
+
 def _extract_session_corrections(hermes_dir: str) -> list[Correction]:
     """Mine session transcripts for correction events."""
     corrections = []
@@ -100,7 +120,7 @@ def _extract_session_corrections(hermes_dir: str) -> list[Correction]:
         return corrections
 
     try:
-        _, matches = read_totals(UserMessages, str(db_path))
+        rowids = json.dumps(read_totals(_add_correction_rowids, str(db_path), []))
         conn = sqlite3.connect(str(db_path))
         conn.row_factory = sqlite3.Row
         cursor = conn.cursor()
@@ -117,7 +137,7 @@ def _extract_session_corrections(hermes_dir: str) -> list[Correction]:
                     AND m.content LIKE ?
                     ORDER BY m.timestamp DESC
                     LIMIT 3
-                """, (json.dumps(matches), f"%{pattern_word}%"))
+                """, (rowids, f"%{pattern_word}%"))
 
                 for row in cursor.fetchall():
                     try:
