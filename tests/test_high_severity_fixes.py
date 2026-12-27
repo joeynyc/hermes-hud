@@ -140,10 +140,11 @@ def test_unclosed_markup_does_not_reach_later_rows():
     from hermes_hud.widgets.timeline_panel import TimelinePanel
 
     # the trailing backslash escapes the closing tag the panel adds
-    event = TimelineEvent(timestamp=datetime(2026, 6, 1), event_type="milestone",
-                          title="saved to C:\\", detail="")
-    (widget,) = TimelinePanel([event]).compose()
-    text = widget.render()
+    events = [TimelineEvent(timestamp=datetime(2026, 6, 1), event_type="milestone",
+                            title=title, detail="")
+              for title in ("saved to C:\\", "next event")]
+    (text,) = [text for widget in TimelinePanel(events).compose()
+               if "saved to" in (text := widget.render()).plain]
     row_end = text.plain.index("\n", text.plain.index("saved to"))
     (event_style,) = [s for s in text.spans if s.start < row_end <= s.end]
     assert event_style.end == row_end
