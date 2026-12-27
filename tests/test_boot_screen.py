@@ -36,10 +36,12 @@ def no_boot(env_override, monkeypatch):
 def gate(monkeypatch):
     """Hold the overview's session collector until the gate is set."""
     gate = threading.Event()
+    gate.reached = threading.Event()
     gate.passed = threading.Event()
 
     def held(collect):
         def wrapper():
+            gate.reached.set()
             gate.wait(10)
             gate.passed.set()
             return collect()
@@ -113,7 +115,7 @@ def test_quit_does_not_wait_for_data(no_boot, gate, monkeypatch):
     async def run():
         app = HermesHUD()
         async with app.run_test(size=(120, 40)) as pilot:
-            await _until(pilot, lambda: _shows(app, "I think, therefore I process."))
+            await _until(pilot, gate.reached.is_set)
             await pilot.press("q")
         assert not app.is_running
 
@@ -154,17 +156,24 @@ def test_removed_overview_stops_collecting(no_boot, gate, monkeypatch):
             lambda: (started.append(name), collect())[1]
         ))
 
+    loop_errors = []
+
     async def run():
+        asyncio.get_running_loop().set_exception_handler(
+            lambda loop, context: loop_errors.append(context)
+        )
         app = HermesHUD()
         async with app.run_test(size=(120, 40)) as pilot:
-            await _until(pilot, lambda: "sessions" in started)
+            await _until(pilot, gate.reached.is_set)
             thread = _collector_thread()
             await app.query_one(OverviewNeofetch).remove()
             gate.set()
             await _until(pilot, lambda: not thread.is_alive())
+            await pilot.pause()  # let the late result arrive
 
     asyncio.run(run())
     assert sorted(started) == ["config", "health", "sessions"]
+    assert loop_errors == []
 
 
 def test_refresh_while_data_is_loading_leaves_one_complete_overview(no_boot, gate):
