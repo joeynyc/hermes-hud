@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections import Counter, defaultdict
+import sys
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
 from ..models import HourlyActivity, PatternsState, RepeatedPrompt, TaskCluster, ToolWorkflow
+from .message_totals import read_totals
 from .utils import default_hermes_dir, parse_timestamp, safe_get, timestamp_to_local_hour
 
 # First match wins
@@ -48,6 +50,34 @@ def _top_trigrams(sequences: list[list[str]], n: int = 10) -> list[ToolWorkflow]
     ]
 
 
+def _add_user_messages(conn: sqlite3.Connection, rowid: int, count: int) -> int:
+    return count + conn.execute(
+        "SELECT COUNT(*) FROM messages WHERE rowid > ? AND role = 'user'", (rowid,)
+    ).fetchone()[0]
+
+
+def _add_tool_sequences(conn: sqlite3.Connection, rowid: int, sequences: dict[str, list[str]]) -> dict[str, list[str]]:
+    """Read the sessions that have new rows again: new rows can carry old timestamps."""
+    changed: dict[str, list[str]] = {}
+    only_changed = "session_id IN (SELECT session_id FROM messages WHERE rowid > :rowid) AND" if rowid else ""
+    for sid, tc_json in conn.execute(f"""
+        SELECT session_id, tool_calls
+        FROM messages
+        WHERE {only_changed} tool_calls IS NOT NULL AND tool_calls != ''
+        ORDER BY session_id, timestamp ASC, rowid
+    """, {"rowid": rowid}):
+        try:
+            calls = json.loads(tc_json)
+            if isinstance(calls, list):
+                for call in calls:
+                    name = call.get("function", {}).get("name", "")
+                    if name:
+                        changed.setdefault(sid, []).append(sys.intern(name))
+        except Exception:
+            continue
+    return dict(sorted({**sequences, **changed}.items()))
+
+
 def collect_patterns(hermes_dir: str | None = None) -> PatternsState:
     """Collect prompt pattern analytics from state.db."""
     if hermes_dir is None:
@@ -65,8 +95,6 @@ def collect_patterns(hermes_dir: str | None = None) -> PatternsState:
 
     prompt_counts: Counter = Counter()
     prompt_last_seen: dict[str, datetime] = {}
-    total_user_messages = 0
-    session_tools: dict[str, list[str]] = defaultdict(list)
 
     try:
         conn = sqlite3.connect(db_path)
@@ -74,16 +102,27 @@ def collect_patterns(hermes_dir: str | None = None) -> PatternsState:
         conn.row_factory = sqlite3.Row
         cur = conn.cursor()
 
-        # Task clustering + repeated prompts via window function JOIN
-        cur.execute("""
-            SELECT s.id, s.title, s.message_count, s.tool_call_count, s.started_at,
-                   fm.content AS first_msg
-            FROM sessions s
-            LEFT JOIN (
+        # First prompt per session. A lookup per session is only fast with Hermes' index.
+        cur.execute("SELECT 1 FROM sqlite_master WHERE name = 'idx_messages_session'")
+        if cur.fetchone():
+            first_prompts = """messages fm ON fm.rowid = (
+                SELECT rowid FROM messages
+                WHERE session_id = s.id AND role = 'user'
+                ORDER BY timestamp LIMIT 1
+            )"""
+        else:
+            first_prompts = """(
                 SELECT session_id, content,
                        ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY timestamp ASC) AS rn
                 FROM messages WHERE role = 'user'
-            ) fm ON fm.session_id = s.id AND fm.rn = 1
+            ) fm ON fm.session_id = s.id AND fm.rn = 1"""
+
+        # Task clustering + repeated prompts
+        cur.execute(f"""
+            SELECT s.id, s.title, s.message_count, s.tool_call_count, s.started_at,
+                   fm.content AS first_msg
+            FROM sessions s
+            LEFT JOIN {first_prompts}
             ORDER BY s.started_at DESC
         """)
 
@@ -113,10 +152,7 @@ def collect_patterns(hermes_dir: str | None = None) -> PatternsState:
                 continue
 
         # Total user messages
-        cur.execute("SELECT COUNT(*) FROM messages WHERE role = 'user'")
-        row = cur.fetchone()
-        if row:
-            total_user_messages = safe_get(row, 0, 0)
+        total_user_messages = read_totals(_add_user_messages, db_path, 0)
 
         # Hourly activity
         cur.execute("""
@@ -140,25 +176,8 @@ def collect_patterns(hermes_dir: str | None = None) -> PatternsState:
             except Exception:
                 continue
 
-        # Tool sequences (single connection, cursor iteration)
-        cur.execute("""
-            SELECT session_id, tool_calls
-            FROM messages
-            WHERE tool_calls IS NOT NULL AND tool_calls != ''
-            ORDER BY session_id, timestamp ASC
-        """)
-        for row in cur:
-            try:
-                sid = safe_get(row, "session_id", "")
-                tc_json = safe_get(row, "tool_calls", "")
-                calls = json.loads(tc_json)
-                if isinstance(calls, list):
-                    for call in calls:
-                        name = call.get("function", {}).get("name", "")
-                        if name:
-                            session_tools[sid].append(name)
-            except Exception:
-                continue
+        # Tool sequences
+        session_tools = read_totals(_add_tool_sequences, db_path, {})
 
         conn.close()
     except Exception:
