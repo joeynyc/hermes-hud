@@ -1,6 +1,5 @@
 """fsociety x hermes neofetch — a collaboration."""
 
-import os
 import time
 import random
 
@@ -50,7 +49,7 @@ def raw_bar(pct, width=22):
 
 
 def main():
-    os.system('clear')
+    print("\033c", end="")
     d = collect_neofetch_data()
 
     print()
